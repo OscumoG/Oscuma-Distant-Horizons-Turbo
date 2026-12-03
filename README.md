@@ -40,6 +40,7 @@ turbo_workers: 2
 turbo_pending: 16
 turbo_load_guard: true
 turbo_cpu_limit_percent: 90
+turbo_vegetation: approximate
 generate_new_chunks: false
 worlds:
   world:
@@ -80,3 +81,9 @@ The CI probe additionally requests eight cold sections, two at a time, decodes a
 [GitHub Actions run 47032859661](https://github.com/OscumoG/Oscuma-Distant-Horizons-Turbo/actions/runs/47032859661), commit `f26849fd3da5c25d4d5d40b0114a3de0fe47a661`, Folia 26.3-30-4e39ccd: compile, all four standalone suites, and server-side smoke PASSED. First synthetic tile 307.79 ms; second 86.56 ms; warm cache 0.59 ms. Eight additional cold tiles, two requests in flight, took 353.63 ms of measured request-batch time (22.62 tiles/s, 88.34 ms p50, 98.44 ms p95). All 32,768 columns decoded successfully; all 128 chunks remained NOT_GENERATED, no target region files or synthetic DB rows. Combined encoded size: 28,716 bytes. Deliberately generating the first two of those eight tiles in parallel took 2,852.29 ms; real LOD conversion took 2,839.00 ms; total 5,691.29 ms. This is a diagnostic comparison of unequal sample counts and different output detail, not a controlled benchmark against unmodified DHS. The original real-marker replacement test and the clean-shutdown disk check also passed. Guard state transitions passed deterministic tests; the real server benchmark intentionally disables the guard, so the live pressure monitor and client retry behavior still need runtime validation. No real DH client, exact production server build, or OscumaCraft data was used.
 
 Development JAR SHA-256: `835f59d86a3bca428434d032fb1d724b1d67d1605aaff910294149e3ff627034`. The JAR was recovered from artifact 15684890500 and its archive and contents were checked.
+
+## Vegetation port (experimental)
+
+Upstream Turbo 26.3 `RealTrees`, `VirtualLevel`, `FakeTrees`, `BiomeLook`, `ConventionTags`, and `GroundCover` were ported from Pocky-l/dhturbo under MIT. Default `turbo_vegetation: approximate` draws deterministic biome-specific crowns, trunks, grass and flowers using Turbo's hash-based generator on dry suitable soil. `replay` additionally attempts vanilla vegetation feature placement on an isolated, bounded virtual level using the same decoration/feature seeds; if any feature fails the entire tile falls back to approximate vegetation. No actual world/server/chunk/entity access is permitted by the virtual level. Virtual writes are bounded in area, height, count and interruption-aware. The replay mode is experimental; Folia-specific feature hooks may still prevent it. Vegetation is visual only, not an exact prediction, and remains marked SURFACE. Real snapshot columns always take precedence. `off` restores the surface-only generator. Restart required after changing mode. Structures and other dimensions remain pending.
+
+Source blob IDs: RealTrees.java ab51773e18b1b1911e6e98618601c0fb0e916159; VirtualLevel.java b682218e579372df2ba8849983b40ff2ce802969; FakeTrees.java 03a23e14b5f4cff026844e55e169baa829cc79eb; BiomeLook.java f5616a57e8e11da39527885392e6d716bfa6a7cf; ConventionTags.java 85f132b91e3be48869f841d66ae21a9699316742; GroundCover.java 183f15ba6c3be21fea4a69dec8124e05d4eb864d. Runtime proof and throughput are recorded by the CI smoke job; no real DH client test yet.

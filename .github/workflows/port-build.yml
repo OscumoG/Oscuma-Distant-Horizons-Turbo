@@ -69,11 +69,18 @@ jobs:
           candidate=$(find candidate -type f -name '*.jar' -print -quit)
           test -n "$candidate"
           python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-smoke"
+      - name: Exercise experimental virtual vegetation replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          candidate=$(find candidate -type f -name '*.jar' -print -quit)
+          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-replay" --vegetation replay
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: folia-smoke-logs
           path: |
             ${{ runner.temp }}/oscuma-turbo-smoke/smoke-console.log
+            ${{ runner.temp }}/oscuma-turbo-replay/smoke-console.log
             folia-selected.json
           if-no-files-found: warn

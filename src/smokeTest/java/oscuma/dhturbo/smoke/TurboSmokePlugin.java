@@ -97,6 +97,9 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 coldMs,secondMs,warmMs,positive.getData().length+negative.getData().length));
 
         concurrentSynthetic(world,id,dh,plugin,folder,height);
+        var stats=dh.getTurboVegetationStats(id);
+        getLogger().info("SMOKE_VEGETATION replay_tiles="+stats.replayTiles()+" fallback_tiles="+stats.fallbackTiles()+" approximate_tiles="+stats.approximateTiles());
+        require(stats.replayTiles()+stats.fallbackTiles()+stats.approximateTiles()>=10,"Vegetation not used for cold sections");
 
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
@@ -135,6 +138,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         }
         var samples=new ArrayList<Double>();
         long totalBytes=0,workNanos=0;
+        int treeMaterials=0,plantMaterials=0;
         for(int batch=0;batch<count;batch+=parallel){
             int offset=batch;
             var futures=new ArrayList<CompletableFuture<LodModel>>();
@@ -148,7 +152,12 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             workNanos+=System.nanoTime()-start;
             for(var future:futures){
                 var model=future.join();
-                require(all(decode(plugin,model,height,true).steps(),GenerationStep.SURFACE.value),"Concurrent tile not synthetic");
+                Decoded tile=decode(plugin,model,height,true);
+                require(all(tile.steps(),GenerationStep.SURFACE.value),"Concurrent tile not synthetic");
+                for(String m:tile.mappings()){
+                    if(m.contains("_leaves")||m.contains("_log")||m.contains("mushroom_stem"))treeMaterials++;
+                    if(m.contains("short_grass")||m.contains("fern")||m.contains("dead_bush")||m.contains("dandelion")||m.contains("poppy"))plantMaterials++;
+                }
                 totalBytes+=model.getData().length;
             }
         }
@@ -157,6 +166,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             assertRegionAbsent(folder,baseX+i*8,baseZ);
             require(!await(dh.getLodRepository().lodExistsAsync(id,baseX+i*8,baseZ)),"Concurrent synthetic SQLite row");
         }
+        require(treeMaterials+plantMaterials>0,"No vegetation materials across eight cold sections");
+        getLogger().info("SMOKE_VEGETATION_MATERIALS trees="+treeMaterials+" plants="+plantMaterials);
         samples.sort(Double::compare);
         getLogger().info(String.format(Locale.ROOT,"SMOKE_CONCURRENT sections=%d concurrency=%d columns=%d chunks_unchanged=%d elapsed_ms=%.2f sections_per_s=%.2f p50_ms=%.2f p95_ms=%.2f bytes=%d",
             count,parallel,count*4096,count*16,workNanos/1e6,count/(workNanos/1e9),samples.get((int)Math.ceil(.5*count)-1),samples.get((int)Math.ceil(.95*count)-1),totalBytes));

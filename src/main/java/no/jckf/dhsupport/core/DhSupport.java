@@ -202,6 +202,7 @@ public class DhSupport implements Configurable
         if(service!=null)service.observePressure(now,cpu,delay);
     }
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
+    public com.pockyl.dhturbo.surface.TurboVegetation.Stats getTurboVegetationStats(UUID id){return this.turbo.vegetationStats(id);}
 
     public boolean isPaused()
     {

@@ -264,5 +264,8 @@ turbo_pending: 16
 # Scheduler delay is not a per-region MSPT measurement. CPU limit 0 disables CPU throttling.
 turbo_load_guard: true
 turbo_cpu_limit_percent: 90
+# Vegetation: off (surface only), approximate (fast biome-shaped trees and plants),
+# replay (experimental virtual vegetation; falls back to approximate if a feature requires a live world).
+turbo_vegetation: approximate
 
 config_version: 13
