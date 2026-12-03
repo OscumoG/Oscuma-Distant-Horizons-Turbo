@@ -1,0 +1,12 @@
+*.jar
+*.class
+build/
+.gradle/
+.idea/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+world/
+world_*/
+run/
+secrets/
