@@ -131,8 +131,7 @@ tasks.register('testTurboCore') { dependsOn 'testHybridLod', 'testSectionQueue' 
 /* Test-only plugin: never bundled in the distribution JAR. */
 sourceSets {
     smokeTest {
-        java.srcDir 'src/smokeTest/java'
-        resources.srcDir 'src/smokeTest/resources'
+        // Use Gradle's default src/smokeTest paths exactly once.
         compileClasspath += sourceSets.main.output + configurations.compileClasspath
         runtimeClasspath += output + compileClasspath
     }
