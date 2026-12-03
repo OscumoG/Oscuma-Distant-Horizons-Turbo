@@ -19,12 +19,17 @@ public final class SectionWorkQueueTest {
             var second=queue.submit("b",()->"bbbb");fails(queue.submit("c",()->"cccc"),RejectedExecutionException.class);
             release.countDown();check(first.get(5,TimeUnit.SECONDS).equals("aaaa"));check(duplicate.get().equals("aaaa"));check(second.get().equals("bbbb"));check(calls.get()==1);
             check(queue.submit("a",()->{throw new AssertionError("cache miss");}).get().equals("aaaa"));
-            check(queue.submit("c",()->"cccc").get().equals("cccc"));check(queue.submit("b",()->"new").get().equals("new"));
-            var e=new CountDownLatch(1);var r=new CountDownLatch(1);var stale=queue.submit("d",()->{e.countDown();await(r);return "old";});await(e);queue.invalidate("d");r.countDown();fails(stale,CancellationException.class);
+            check(queue.submit("c",()->"cccc").get().equals("cccc"));check(queue.wasRecentlyBuilt("b"));
+            check(queue.submit("b",()->"new").get().equals("new"));
+            String before=queue.submit("tracked",()->new String("seen")).get();
+            check(queue.wasRecentlyBuilt("tracked")&&queue.isCurrentValue("tracked",before));
+            queue.invalidate("tracked");check(queue.wasRecentlyBuilt("tracked")&&!queue.isCurrentValue("tracked",before));
+            queue.invalidateMatching(k->k.equals("tracked"));check(!queue.wasRecentlyBuilt("tracked"));
+            var e=new CountDownLatch(1);var r=new CountDownLatch(1);var stale=queue.submit("d",()->{e.countDown();await(r);return "old";});await(e);queue.invalidate("d");r.countDown();fails(stale,CancellationException.class);check(!queue.wasRecentlyBuilt("d"));
             check(queue.submit("d",()->"fresh").get().equals("fresh"));queue.invalidateMatching(k->k.equals("d"));check(queue.submit("d",()->"again").get().equals("again"));
             fails(queue.submit("err",()->{throw new IllegalArgumentException();}),IllegalArgumentException.class);check(queue.submit("err",()->"ok").get().equals("ok"));
             var hold=new CountDownLatch(1);var stop=queue.submit("stop",()->{hold.countDown();await(new CountDownLatch(1));return "no";});await(hold);queue.close();fails(stop,CancellationException.class);fails(queue.submit("x",()->"x"),RejectedExecutionException.class);
         }
-        System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, retry, shutdown");
+        System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, recent tracking, stale push guard, retry, shutdown");
     }
 }

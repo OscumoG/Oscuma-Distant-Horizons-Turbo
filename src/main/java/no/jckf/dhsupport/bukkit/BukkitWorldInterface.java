@@ -218,6 +218,20 @@ public class BukkitWorldInterface extends AbstractWorldInterface
 
     public World turboBukkitWorld() { return this.world; }
 
+    /** Read player state and deliver messages on the entity's owning region, not the LOD worker. */
+    public void forEachPlayerOnOwner(java.util.function.Consumer<org.bukkit.entity.Player> action) {
+        UUID worldId=this.getId();
+        if(!plugin.isEnabled())return;
+        plugin.getServer().getGlobalRegionScheduler().execute(plugin,()->{
+            if(!plugin.isEnabled())return;
+            for(var player:plugin.getServer().getOnlinePlayers()){
+                player.getScheduler().run(plugin,task->{
+                    if(plugin.isEnabled()&&player.isOnline()&&player.getWorld().getUID().equals(worldId))action.accept(player);
+                },null);
+            }
+        });
+    }
+
     /** X-major input is converted to DHS's original Z-major chunk cache. No lazy world loads after installation. */
     public void installTurboSnapshots(int sectionX, int sectionZ, ChunkSnapshot[] snapshots) {
         if (snapshots.length != 16) throw new IllegalArgumentException("Expected 16 snapshots");

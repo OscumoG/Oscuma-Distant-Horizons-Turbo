@@ -48,6 +48,12 @@ public final class TurboSectionService implements AutoCloseable {
     }
     public void unregister(UUID id){worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));}
     public void invalidate(UUID id,int blockX,int blockZ){queue.invalidate(new Key(id,Math.floorDiv(blockX,64),Math.floorDiv(blockZ,64)));}
+    public boolean wasRecentlyBuilt(UUID id,int sectionX,int sectionZ){
+        return worlds.containsKey(id)&&queue.wasRecentlyBuilt(new Key(id,sectionX,sectionZ));
+    }
+    public boolean isCurrent(LodModel model){
+        return worlds.containsKey(model.getWorldId())&&queue.isCurrentValue(new Key(model.getWorldId(),model.getX(),model.getZ()),model);
+    }
     public CompletableFuture<LodModel> request(UUID id,SectionPosition position){
         if(position.getDetailLevel()!=6)return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported LOD detail"));
         Key key=new Key(id,position.getX(),position.getZ());

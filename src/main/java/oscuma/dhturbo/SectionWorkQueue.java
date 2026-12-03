@@ -16,6 +16,10 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
     private record Cached<V>(V value,long weight,long time) {}
     private final Map<K,Entry<V>> pending=new HashMap<>();
     private final LinkedHashMap<K,Cached<V>> cache=new LinkedHashMap<>(16,.75f,true);
+    // Keep small keys after data eviction or invalidation so refreshed synthetic LODs can be pushed.
+    private static final int RECENT_LIMIT = 16384;
+    private static final long RECENT_TTL = Duration.ofHours(1).toNanos();
+    private final LinkedHashMap<K,Long> recent=new LinkedHashMap<>(16,.75f,true);
     private final ThreadPoolExecutor executor;
     private final int maxPending,maxEntries;
     private final long maxBytes,ttlNanos;
@@ -35,7 +39,7 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
         synchronized(this) {
             if(closed)return CompletableFuture.failedFuture(new RejectedExecutionException("Closed"));
             Cached<V> hit=cache.get(key);
-            if(hit!=null){if(System.nanoTime()-hit.time()<ttlNanos)return CompletableFuture.completedFuture(hit.value());remove(key);}
+            if(hit!=null){if(System.nanoTime()-hit.time()<ttlNanos){remember(key);return CompletableFuture.completedFuture(hit.value());}remove(key);}
             entry=pending.get(key);
             if(entry!=null)return entry.result.copy();
             if(pending.size()>=maxPending)return CompletableFuture.failedFuture(new RejectedExecutionException("Turbo busy"));
@@ -64,20 +68,37 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
                         while(!cache.isEmpty()&&(cache.size()>=maxEntries||bytes>maxBytes-w))remove(cache.keySet().iterator().next());
                         cache.put(key,new Cached<>(value,w,System.nanoTime()));bytes+=w;
                     }
+                    remember(key);
                 }catch(Throwable ex){error=ex;}
             }
         }
         if(error==null)e.result.complete(value);else e.result.completeExceptionally(error);
     }
+    private void remember(K key){
+        recent.put(key,System.nanoTime());
+        while(recent.size()>RECENT_LIMIT)recent.remove(recent.keySet().iterator().next());
+    }
+    public synchronized boolean wasRecentlyBuilt(K key){
+        Long time=recent.get(key);
+        if(time==null)return false;
+        if(System.nanoTime()-time>=RECENT_TTL){recent.remove(key);return false;}
+        return !closed;
+    }
+    /** Identity check for a previously built value: stale data must not be pushed after invalidation. */
+    public synchronized boolean isCurrentValue(K key,V value){
+        Cached<V> hit=cache.get(key);
+        return !closed&&hit!=null&&hit.value()==value&&System.nanoTime()-hit.time()<ttlNanos;
+    }
     private void remove(K key){Cached<V> old=cache.remove(key);if(old!=null)bytes-=old.weight();}
     public synchronized void invalidate(K key){remove(key);Entry<V> e=pending.get(key);if(e!=null)e.dirty=true;}
     public synchronized void invalidateMatching(Predicate<K> match){
         new ArrayList<>(cache.keySet()).stream().filter(match).forEach(this::remove);
+        recent.keySet().removeIf(match);
         pending.forEach((k,v)->{if(match.test(k))v.dirty=true;});
     }
     @Override public void close(){
         List<Entry<V>> abandoned;
-        synchronized(this){if(closed)return;closed=true;abandoned=new ArrayList<>(pending.values());pending.clear();cache.clear();bytes=0;}
+        synchronized(this){if(closed)return;closed=true;abandoned=new ArrayList<>(pending.values());pending.clear();cache.clear();recent.clear();bytes=0;}
         executor.shutdownNow();abandoned.forEach(e->e.result.completeExceptionally(new CancellationException("Turbo disabled")));
     }
 }

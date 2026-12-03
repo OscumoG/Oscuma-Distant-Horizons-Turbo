@@ -41,7 +41,6 @@ import no.jckf.dhsupport.core.message.plugin.LevelInitMessage;
 import no.jckf.dhsupport.core.message.plugin.PluginMessageSender;
 import no.jckf.dhsupport.core.scheduling.Scheduler;
 import no.jckf.dhsupport.core.world.WorldInterface;
-import org.bukkit.Bukkit;
 import oscuma.dhturbo.TurboSectionService;
 import no.jckf.dhsupport.bukkit.BukkitWorldInterface;
 import org.bukkit.entity.Player;
@@ -92,7 +91,8 @@ public class DhSupport implements Configurable
 
     protected Map<String, LodModel> touchedLods = new ConcurrentHashMap<>();
 
-    protected Map<UUID, Map<UUID, Configuration>> playerConfigurations = new HashMap<>();
+    private final Set<String> updatingLods=ConcurrentHashMap.newKeySet();
+    protected Map<UUID, Map<UUID, Configuration>> playerConfigurations = new ConcurrentHashMap<>();
 
     protected Map<UUID, PreGenerator> preGenerators = new HashMap<>();
 
@@ -349,7 +349,7 @@ public class DhSupport implements Configurable
 
     public void setPlayerConfiguration(UUID playerId, Map<UUID, Configuration> playerConfigurations)
     {
-        this.playerConfigurations.put(playerId, playerConfigurations);
+        this.playerConfigurations.put(playerId, Map.copyOf(playerConfigurations));
     }
 
     public Configuration getPlayerConfiguration(UUID playerId, UUID worldId)
@@ -555,7 +555,7 @@ public class DhSupport implements Configurable
 
         this.debug("Touched LOD at " + world.getName() + " " + x + " " + z + (reason == null ? "." : ": " + reason));
 
-        this.touchedLods.put(key, lodModel);
+        this.touchedLods.putIfAbsent(key, lodModel);
     }
 
     public void touchLod(UUID worldId, int x, int z)
@@ -565,119 +565,78 @@ public class DhSupport implements Configurable
 
     public void updateTouchedLods()
     {
-        if (this.isPaused()) {
-            return;
-        }
+        if (this.isPaused()) return;
 
-        for (String key : this.touchedLods.keySet()) {
-            LodModel lodModelToDelete = this.touchedLods.get(key);
-            this.touchedLods.remove(key);
-
-            WorldInterface world = this.getWorldInterface(lodModelToDelete.getWorldId());
-            if (world == null) continue;
-
-            this.debug("Changes detected in " + world.getName() + " " + lodModelToDelete.getX() + " " + lodModelToDelete.getZ() + ".");
-
-            this.getLodRepository().lodExistsAsync(lodModelToDelete.getWorldId(), lodModelToDelete.getX(), lodModelToDelete.getZ()).thenAccept((exists) -> {
-                if (!exists) {
+        // Keep refresh work bounded. New events while a refresh is in flight remain in touchedLods.
+        int scheduled=0;
+        for(String key:this.touchedLods.keySet()){
+            if(scheduled>=16||this.updatingLods.size()>=16)break;
+            if(!this.updatingLods.add(key))continue;
+            LodModel dirty=this.touchedLods.remove(key);
+            if(dirty==null){this.updatingLods.remove(key);continue;}
+            UUID worldId=dirty.getWorldId();
+            WorldInterface world=this.getWorldInterface(worldId);
+            if(world==null){this.updatingLods.remove(key);continue;}
+            scheduled++;
+            int x=dirty.getX(),z=dirty.getZ();
+            boolean turboEnabled=world.getConfig().getBool(TurboSectionService.ENABLED,false)&&this.turbo!=null;
+            this.getLodRepository().lodExistsAsync(worldId,x,z).thenCompose(exists->{
+                // Turbo tiles are cached in RAM, not SQLite; a previously served section still needs a refresh.
+                if(!exists&&(!turboEnabled||!this.turbo.wasRecentlyBuilt(worldId,x,z))){
+                    return CompletableFuture.<LodModel>completedFuture(null);
+                }
+                var ready=exists?this.getLodRepository().deleteLodAsync(worldId,x,z):
+                        CompletableFuture.completedFuture(true);
+                return ready.thenCompose(deleted->{
+                    if(!deleted||this.getWorldInterface(worldId)!=world)return CompletableFuture.completedFuture(null);
+                    SectionPosition position=new SectionPosition();
+                    position.setDetailLevel(6);position.setX(x);position.setZ(z);
+                    return this.getLod(worldId,position);
+                });
+            }).whenComplete((fresh,error)->{
+                this.updatingLods.remove(key);
+                if(error!=null){
+                    Throwable cause=error;
+                    while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                    // Queue saturation or a new block change is temporary; retry at the next normal refresh.
+                    if(turboEnabled&&this.getWorldInterface(worldId)==world&&this.turbo.wasRecentlyBuilt(worldId,x,z)
+                            &&(cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException)){
+                        this.touchedLods.putIfAbsent(key,dirty);
+                    }
+                    this.debug("LOD refresh deferred: "+cause.getClass().getSimpleName());
                     return;
                 }
-
-                this.getLodRepository().deleteLodAsync(lodModelToDelete.getWorldId(), lodModelToDelete.getX(), lodModelToDelete.getZ())
-                    .thenAccept((deleted) -> {
-                        if (!deleted) {
-                            this.warning("Could not delete LOD " + world.getName() + " " + lodModelToDelete.getX() + " " + lodModelToDelete.getZ() + ".");
-                            return;
-                        }
-
-                        SectionPosition position = new SectionPosition();
-                        position.setDetailLevel(6);
-                        position.setX(lodModelToDelete.getX());
-                        position.setZ(lodModelToDelete.getZ());
-
-                        this.getLod(lodModelToDelete.getWorldId(), position)
-                            .thenAcceptAsync((newLodModel) -> {
-                                Configuration worldConfig = world.getConfig();
-
-                                // If this is false, then it will be false for all players as well.
-                                boolean updatesEnabled = worldConfig.getBool(DhsConfig.REAL_TIME_UPDATES_ENABLED);
-
-                                if (!updatesEnabled) {
-                                    this.debug("New LOD " + world.getName() + " " + lodModelToDelete.getX() + " " + lodModelToDelete.getZ() + " generated, but real-time updates are disabled.");
-                                    return;
-                                }
-
-                                String levelKey = world.getLevelKey();
-
-                                int lodChunkX = Coordinates.sectionToChunk(lodModelToDelete.getX());
-                                int lodChunkZ = Coordinates.sectionToChunk(lodModelToDelete.getZ());
-
-                                int playersInRangeCount = 0;
-                                int playersOutOfRangeCount = 0;
-                                int playersWithoutDhCount = 0;
-
-                                // TODO: Don't use Bukkit classes.
-                                for (Player player : Bukkit.getWorld(newLodModel.getWorldId()).getPlayers()) {
-                                    Configuration playerConfig = this.getPlayerConfiguration(player.getUniqueId(), world.getId());
-
-                                    // No config for this player? Probably not using DH.
-                                    if (playerConfig == null) {
-                                        playersWithoutDhCount++;
-                                        continue;
-                                    }
-
-                                    if (!playerConfig.getBool(DhsConfig.REAL_TIME_UPDATES_ENABLED)) {
-                                        continue;
-                                    }
-
-                                    int updatesRadius = playerConfig.getInt(DhsConfig.REAL_TIME_UPDATE_RADIUS);
-
-                                    int playerChunkX = Coordinates.blockToChunk(player.getLocation().getBlockX());
-                                    int playerChunkZ = Coordinates.blockToChunk(player.getLocation().getBlockZ());
-
-                                    int distanceX = Math.abs(Math.max(lodChunkX, playerChunkX) - Math.min(lodChunkX, playerChunkX));
-                                    int distanceZ = Math.abs(Math.max(lodChunkZ, playerChunkZ) - Math.min(lodChunkZ, playerChunkZ));
-
-                                    // Update outside of player's range?
-                                    if (distanceX > updatesRadius || distanceZ > updatesRadius) {
-                                        playersOutOfRangeCount++;
-                                        continue;
-                                    }
-
-                                    playersInRangeCount++;
-
-                                    int myBufferId = playerConfig.increment("buffer-id");
-
-                                    FullDataPartialUpdateMessage partialUpdateMessage = new FullDataPartialUpdateMessage();
-                                    partialUpdateMessage.setLevelKey(levelKey);
-                                    partialUpdateMessage.setBufferId(myBufferId);
-                                    partialUpdateMessage.setBeacons(newLodModel.getBeacons());
-
-                                    byte[] data = newLodModel.getData();
-
-                                    int chunkCount = (int) Math.ceil((double) data.length / LodHandler.CHUNK_SIZE);
-
-                                    for (int chunkNo = 0; chunkNo < chunkCount; chunkNo++) {
-                                        FullDataChunkMessage chunkResponse = new FullDataChunkMessage();
-                                        chunkResponse.setBufferId(myBufferId);
-                                        chunkResponse.setIsFirst(chunkNo == 0);
-                                        chunkResponse.setData(
-                                            data,
-                                            LodHandler.CHUNK_SIZE * chunkNo,
-                                            Math.min(LodHandler.CHUNK_SIZE, data.length - LodHandler.CHUNK_SIZE * chunkNo)
-                                        );
-
-                                        this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(), chunkResponse);
-                                    }
-
-                                    this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(), partialUpdateMessage);
-                                }
-
-                                this.debug("Updated LOD " + world.getName() + " " + lodModelToDelete.getX() + " " + lodModelToDelete.getZ() + " sent to " + playersInRangeCount + " players. Found " + playersOutOfRangeCount + " players out of range, and " + playersWithoutDhCount + " players without DH.");
-                            });
-                    });
+                if(fresh!=null)this.pushUpdatedLod(world,fresh,turboEnabled);
             });
         }
+    }
+
+    private void pushUpdatedLod(WorldInterface world,LodModel fresh,boolean turboEnabled){
+        if(!(world instanceof BukkitWorldInterface bukkit)
+                ||!world.getConfig().getBool(DhsConfig.REAL_TIME_UPDATES_ENABLED,false))return;
+        bukkit.forEachPlayerOnOwner(player->{
+            // Revalidate immediately before sending: a block event or unload may have invalidated this value.
+            if(this.getWorldInterface(fresh.getWorldId())!=world||this.touchedLods.containsKey(fresh.toString()))return;
+            if(turboEnabled&&!this.turbo.isCurrent(fresh))return;
+            Configuration config=this.getPlayerConfiguration(player.getUniqueId(),world.getId());
+            if(config==null||!config.getBool(DhsConfig.REAL_TIME_UPDATES_ENABLED,false))return;
+            int radius=config.getInt(DhsConfig.REAL_TIME_UPDATE_RADIUS,0);
+            var location=player.getLocation();
+            long dx=Math.abs((long)Coordinates.sectionToChunk(fresh.getX())-Coordinates.blockToChunk(location.getBlockX()));
+            long dz=Math.abs((long)Coordinates.sectionToChunk(fresh.getZ())-Coordinates.blockToChunk(location.getBlockZ()));
+            if(dx>radius||dz>radius)return;
+            int buffer=config.increment("buffer-id");
+            var update=new FullDataPartialUpdateMessage();
+            update.setLevelKey(world.getLevelKey());update.setBufferId(buffer);update.setBeacons(fresh.getBeacons());
+            byte[] data=fresh.getData();
+            for(int offset=0;offset<data.length;offset+=LodHandler.CHUNK_SIZE){
+                var part=new FullDataChunkMessage();
+                part.setBufferId(buffer);part.setIsFirst(offset==0);
+                part.setData(data,offset,Math.min(LodHandler.CHUNK_SIZE,data.length-offset));
+                this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(),part);
+            }
+            this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(),update);
+        });
     }
 
     public boolean isPreGenerating(WorldInterface world)
