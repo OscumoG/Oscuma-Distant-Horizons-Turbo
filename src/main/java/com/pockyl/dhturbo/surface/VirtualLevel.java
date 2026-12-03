@@ -35,6 +35,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.border.WorldBorder;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.UpgradeData;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.entity.EntityTypeTest;
@@ -120,10 +123,12 @@ final class VirtualLevel {
      * of growing inside its trunk (that left jungle trees without logs and crashed vanilla's cocoa decorator).
      */
     private final Long2IntMap placedTops = new Long2IntOpenHashMap();
-    /** No actual or detached chunks are exposed; vegetation writes are held only in this bounded map. */
+    /** No live chunk access. A lazily allocated disposable scratch chunk holds only vanilla postprocessing marks. */
     private final int minX,minZ,size;
     private final RandomSource random;
     private long mutations;
+    private ProtoChunk postprocessingScratch;
+    private int postprocessingCalls;
     long mutations(){return mutations;}
     /** The level features and structure pieces are placed on. */
     final WorldGenLevel view = new View();
@@ -211,6 +216,22 @@ final class VirtualLevel {
             super("Virtual level has no entities");
         }
 
+    }
+
+    private ChunkAccess postprocessingOnly(){
+        boolean allowed=PLACEMENT_CALLER.walk(frames->frames.skip(2).findFirst().map(frame->{
+            String cls=frame.getClassName(),method=frame.getMethodName();
+            return (cls.equals("net.minecraft.world.level.levelgen.feature.Feature")&&method.equals("markAboveForPostProcessing"))
+                ||(cls.equals("net.minecraft.world.level.levelgen.structure.StructurePiece")&&method.equals("placeBlock"))
+                ||(cls.equals("net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate")&&method.equals("placeInWorld"));
+        }).orElse(false));
+        if(!allowed)throw unsupported("getChunk");
+        if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+        if(++postprocessingCalls>200000)throw new IllegalStateException("Virtual postprocessing budget exceeded");
+        if(postprocessingScratch==null)
+            postprocessingScratch=new ProtoChunk(ChunkPos.ZERO,UpgradeData.EMPTY,LevelHeightAccessor.create(minY,height),
+                    PalettedContainerFactory.create(registries),null);
+        return postprocessingScratch;
     }
 
     private static UnsupportedOperationException unsupported(String method) {
@@ -434,12 +455,12 @@ final class VirtualLevel {
 
         @Override
         public ChunkAccess getChunk(BlockPos pos) {
-            throw unsupported("getChunk");
+            return postprocessingOnly();
         }
 
         @Override
         public ChunkAccess getChunk(int chunkX, int chunkZ) {
-            throw unsupported("getChunk");
+            return postprocessingOnly();
         }
 
         @Override

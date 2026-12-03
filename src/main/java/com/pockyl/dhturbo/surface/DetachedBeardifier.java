@@ -25,7 +25,8 @@ final class DetachedBeardifier {
             var point=new BoundingBox(new BlockPos(junction.getSourceX(),junction.getSourceGroundY(),junction.getSourceZ()));
             box=box==null?point:BoundingBox.encapsulating(box,point);
         }
-        try{return (Beardifier)CONSTRUCTOR.invokeExact(List.copyOf(rigids),List.copyOf(junctions),box==null?null:box.inflatedBy(24));}
+        BoundingBox bounds=box==null?null:box.inflatedBy(24);
+        try{return (Beardifier)CONSTRUCTOR.invokeExact(List.copyOf(rigids),List.copyOf(junctions),bounds);}
         catch(Throwable e){if(e instanceof Error error)throw error;if(e instanceof RuntimeException runtime)throw runtime;throw new IllegalStateException(e);}
     }
 }

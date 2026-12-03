@@ -75,7 +75,7 @@ public final class TurboSectionService implements AutoCloseable {
     }
     public TurboStructures.Stats structureStats(UUID id){
         Context c=worlds.get(id);var engine=c==null?null:c.engine().get();
-        return engine==null?new TurboStructures.Stats(0,0,0):engine.structureStats();
+        return engine==null?new TurboStructures.Stats(0,0,0,0,Set.of()):engine.structureStats();
     }
     private LodModel build(Key key){
         if(!loadGate.tryAcquire(System.nanoTime()))throw new RejectedExecutionException("Turbo load guard");

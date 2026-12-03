@@ -207,21 +207,37 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         // Look for a structure in a bounded set of isolated, previously ungenerated sections.
         // A pass requires actual overlay columns, not merely successful initialization.
         int tested=0;
-        for(int i=0;i<48&&dh.getTurboStructureStats(id).paintedColumns()==0;i++){
+        int verifiedX=0,verifiedZ=0;
+        Decoded firstStructure=null;
+        // Include a terrain-adapting village, not just any non-air structure column.
+        for(int i=0;i<48&&(!dh.getTurboStructureStats(id).renderedTypes().contains("minecraft:village_plains")||firstStructure==null);i++){
             int x=4608+i*8,z=4608+(i%4)*8;
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
+            long before=dh.getTurboStructureStats(id).paintedColumns();
             var m=await(dh.getLod(id,position(x,z)));
-            require(all(decode(plugin,m,height,true).steps(),GenerationStep.SURFACE.value),"Structure tile not synthetic");
+            var decoded=decode(plugin,m,height,true);
+            require(all(decoded.steps(),GenerationStep.SURFACE.value),"Structure tile not synthetic");
+            if(dh.getTurboStructureStats(id).paintedColumns()>before){
+                firstStructure=decoded;verifiedX=x;verifiedZ=z;
+            }
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
             require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure tile wrote SQLite");
             tested++;
         }
         var stats=dh.getTurboStructureStats(id);
-        getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" extra_tested="+tested);
-        require(stats.paintedColumns()>0,"No structure overlay observed");
+        getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" adapted_columns="+stats.adaptedColumns()+" types="+new TreeSet<>(stats.renderedTypes())+" extra_tested="+tested);
+        require(stats.paintedColumns()>0&&firstStructure!=null,"No structure overlay observed");
+        require(stats.renderedTypes().contains("minecraft:village_plains")&&stats.adaptedColumns()>0,"Terrain-adapting village not reproduced");
+        // Force a fresh LOD assembly (structure start/geometry caches may still be warm).
+        dh.touchLod(id,verifiedX*64,verifiedZ*64,"synthetic structure repeat test");
+        var repeated=decode(plugin,await(dh.getLod(id,position(verifiedX,verifiedZ))),height,true);
+        require(Arrays.equals(firstStructure.raw(),repeated.raw())&&firstStructure.mappings().equals(repeated.mappings())&&Arrays.equals(firstStructure.steps(),repeated.steps()),"Structure tile changed on repeat assembly");
+        state(world,verifiedX,verifiedZ,ChunkGenerationState.NOT_GENERATED);
+        assertRegionAbsent(folder,verifiedX,verifiedZ);
+        getLogger().info("SMOKE_STRUCTURE_REPEAT deterministic_assembly=true");
     }
 
-    private record Decoded(byte[] steps,List<String> mappings){}
+    private record Decoded(byte[] steps,List<String> mappings,byte[] raw){}
     private static Decoded decode(DhSupportBukkitPlugin plugin,LodModel model,int height,boolean strict) throws Exception {
         try(var in=new DataInputStream(new ByteArrayInputStream(model.getData()))){
             long pos=in.readLong();require((pos&255)==6,"Wrong section detail");
@@ -265,7 +281,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 }
                 require(points.read()==-1,"Extra column data");
             }
-            return new Decoded(steps,List.copyOf(mappings));
+            return new Decoded(steps,List.copyOf(mappings),raw);
         }
     }
     private static byte[] block(DataInputStream in)throws IOException{

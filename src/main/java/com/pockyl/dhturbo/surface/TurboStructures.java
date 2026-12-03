@@ -10,9 +10,10 @@ import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemp
 
 /** Structure replay is opt-in and only paints virtual columns. No actual structure starts, chunks or entities are written. */
 public final class TurboStructures {
-    public record Stats(long tilesWithStructures,long paintedColumns,long failures){}
+    public record Stats(long tilesWithStructures,long paintedColumns,long failures,long adaptedColumns,java.util.Set<String> renderedTypes){}
     private final RealStructures structures;
-    private final LongAdder tiles=new LongAdder(),columns=new LongAdder(),failures=new LongAdder();
+    private final LongAdder tiles=new LongAdder(),columns=new LongAdder(),failures=new LongAdder(),adapted=new LongAdder();
+    private final java.util.Set<String> types=java.util.concurrent.ConcurrentHashMap.newKeySet();
     public TurboStructures(NoiseBasedChunkGenerator generator,SurfaceSampler sampler,StructureTemplateManager templates,
                            long seed,RegistryAccess registries,DimensionType dimension,org.spigotmc.SpigotWorldConfig placementConfig){
         RealStructures initialized=null;
@@ -30,7 +31,10 @@ public final class TurboStructures {
                 if(!built.isEmpty()){
                     for(int z=0;z<area.width;z++)for(int x=0;x<area.width;x++){
                         int h=RealStructures.groundFor(built,area.minX+x,area.minZ+z);
-                        if(h!=Integer.MIN_VALUE)area.heights[x+z*area.width]=h;
+                        if(h!=Integer.MIN_VALUE){
+                            int i=x+z*area.width;
+                            if(area.heights[i]!=h){area.heights[i]=h;adapted.increment();}
+                        }
                     }
                     tiles.increment();
                 }
@@ -40,9 +44,15 @@ public final class TurboStructures {
         catch(RuntimeException|LinkageError e){failures.increment();return List.of();}
     }
     public RealStructures.Column column(List<RealStructures.Built> built,int x,int z){
-        var c=RealStructures.columnFor(built,x,z,1);
-        if(c!=null&&c.top()!=Integer.MIN_VALUE)columns.increment();
-        return c;
+        RealStructures.Column best=null;String type=null;
+        for(var structure:built){
+            var candidate=structure.columnAt(x,z);
+            if(candidate!=null&&(best==null||candidate.top()>best.top())){
+                best=candidate;type=structure.name();
+            }
+        }
+        if(best!=null&&best.top()!=Integer.MIN_VALUE){columns.increment();types.add(type);}
+        return best;
     }
-    public Stats stats(){return new Stats(tiles.sum(),columns.sum(),failures.sum());}
+    public Stats stats(){return new Stats(tiles.sum(),columns.sum(),failures.sum(),adapted.sum(),java.util.Set.copyOf(types));}
 }
