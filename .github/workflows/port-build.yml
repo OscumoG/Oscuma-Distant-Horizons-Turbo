@@ -1,0 +1,28 @@
+name: Folia 26.3 port build
+on:
+  workflow_dispatch:
+  push:
+    branches: ['port/folia-26.3']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Restore supplied upstream Gradle wrapper
+        run: |
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then base64 -d gradle/wrapper/gradle-wrapper.jar.b64 > gradle/wrapper/gradle-wrapper.jar; fi
+          echo "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+      - name: Compile and test
+        run: bash gradlew --no-daemon buildJar_26_3 testTurboCore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Oscuma-Distant-Horizons-Turbo-0.1.0-dev
+          path: build/libs/26.3/*.jar
+          if-no-files-found: error
