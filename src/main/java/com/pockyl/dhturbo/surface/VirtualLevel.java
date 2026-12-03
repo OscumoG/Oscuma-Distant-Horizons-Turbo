@@ -225,6 +225,18 @@ final class VirtualLevel {
         // Blocks and fluids.
 
         @Override
+        @Nullable
+        public BlockState getBlockStateIfLoaded(BlockPos pos) {
+            return inside(pos)?blockState(pos):null;
+        }
+
+        @Override
+        @Nullable
+        public FluidState getFluidIfLoaded(BlockPos pos) {
+            return inside(pos)?blockState(pos).getFluidState():null;
+        }
+
+        @Override
         public BlockState getBlockState(BlockPos pos) {
             return blockState(pos);
         }
