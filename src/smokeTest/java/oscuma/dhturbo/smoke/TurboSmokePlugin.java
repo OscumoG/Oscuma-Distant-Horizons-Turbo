@@ -210,7 +210,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         int verifiedX=0,verifiedZ=0;
         Decoded firstStructure=null;
         // Include a terrain-adapting village, not just any non-air structure column.
-        for(int i=0;i<48&&(!dh.getTurboStructureStats(id).renderedTypes().contains("minecraft:village_plains")||firstStructure==null);i++){
+        for(int i=0;i<48&&(!dh.getTurboStructureStats(id).renderedTypes().containsAll(Set.of("minecraft:village_plains","minecraft:ocean_ruin_warm"))||firstStructure==null);i++){
             int x=4608+i*8,z=4608+(i%4)*8;
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
             long before=dh.getTurboStructureStats(id).paintedColumns();
@@ -228,6 +228,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" adapted_columns="+stats.adaptedColumns()+" types="+new TreeSet<>(stats.renderedTypes())+" extra_tested="+tested);
         require(stats.paintedColumns()>0&&firstStructure!=null,"No structure overlay observed");
         require(stats.renderedTypes().contains("minecraft:village_plains")&&stats.adaptedColumns()>0,"Terrain-adapting village not reproduced");
+        require(stats.renderedTypes().contains("minecraft:ocean_ruin_warm"),"Warm ocean ruin not reproduced");
         // Force a fresh LOD assembly (structure start/geometry caches may still be warm).
         dh.touchLod(id,verifiedX*64,verifiedZ*64,"synthetic structure repeat test");
         var repeated=decode(plugin,await(dh.getLod(id,position(verifiedX,verifiedZ))),height,true);

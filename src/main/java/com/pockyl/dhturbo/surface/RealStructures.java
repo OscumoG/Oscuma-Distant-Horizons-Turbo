@@ -839,7 +839,7 @@ public final class RealStructures {
                     if (piece.getBoundingBox().intersects(area)) {
                         if(Thread.currentThread().isInterrupted())throw new CancellationException();
                         long before=level.mutations();
-                        try {
+                        try (var processors=DetachedStructureProcessors.adapt(piece,seed)) {
                             piece.postProcess(level.view, null, generator, random, area, chunk, pivot);
                         } catch (VirtualLevel.NoEntities e) {
                             if(level.mutations()==before)throw e;
