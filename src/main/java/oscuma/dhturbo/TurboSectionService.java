@@ -26,8 +26,11 @@ public final class TurboSectionService implements AutoCloseable {
     private final DhSupport dh;
     private final Map<UUID,Context> worlds=new ConcurrentHashMap<>();
     private final SectionWorkQueue<Key,LodModel> queue;
+    private final TurboLoadGate loadGate;
     public TurboSectionService(DhSupport dh,int workers,int pending){
-        this.dh=dh;queue=new SectionWorkQueue<>(workers,pending,256,32L*1024*1024,Duration.ofMinutes(5),m->(long)m.getData().length+m.getBeacons().length);
+        this.dh=dh;
+        this.loadGate=new TurboLoadGate(workers,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),System.nanoTime());
+        queue=new SectionWorkQueue<>(workers,pending,256,32L*1024*1024,Duration.ofMinutes(5),m->(long)m.getData().length+m.getBeacons().length);
     }
     /** Called during world registration, not by the sampling workers. */
     public void register(BukkitWorldInterface view){
@@ -59,7 +62,13 @@ public final class TurboSectionService implements AutoCloseable {
         Key key=new Key(id,position.getX(),position.getZ());
         return queue.submit(key,()->build(key));
     }
+    public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
+    public TurboLoadGate.Status loadStatus(){return loadGate.status();}
     private LodModel build(Key key){
+        if(!loadGate.tryAcquire(System.nanoTime()))throw new RejectedExecutionException("Turbo load guard");
+        try{return buildAdmitted(key);}finally{loadGate.release();}
+    }
+    private LodModel buildAdmitted(Key key){
         Context context=worlds.get(key.world());
         if(context==null)throw new IllegalStateException("Turbo unsupported for this world");
         if(dh.isPaused())throw new RejectedExecutionException("DHS paused");

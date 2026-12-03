@@ -197,6 +197,12 @@ public class DhSupport implements Configurable
         return true;
     }
 
+    public void observeTurboPressure(long now,double cpu,double delay){
+        TurboSectionService service=this.turbo;
+        if(service!=null)service.observePressure(now,cpu,delay);
+    }
+    public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
+
     public boolean isPaused()
     {
         return this.pause != null;

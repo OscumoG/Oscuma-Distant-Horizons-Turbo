@@ -96,6 +96,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 "SMOKE_SYNTHETIC sections=2 columns=8192 chunks_unchanged=32 new_chunk_events=0 mca_files=0 first_ms=%.2f next_ms=%.2f cache_ms=%.2f bytes=%d",
                 coldMs,secondMs,warmMs,positive.getData().length+negative.getData().length));
 
+        concurrentSynthetic(world,id,dh,plugin,folder,height);
+
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)
@@ -122,6 +124,66 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
         assertRegionAbsent(folder,NX,NZ);
         getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true",realGenerationMs,realLodMs));
+    }
+
+    private void concurrentSynthetic(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
+        final int count=8,parallel=2;
+        final int baseX=4352,baseZ=-4352;
+        for(int i=0;i<count;i++){
+            state(world,baseX+i*8,baseZ,ChunkGenerationState.NOT_GENERATED);
+            assertRegionAbsent(folder,baseX+i*8,baseZ);
+        }
+        var samples=new ArrayList<Double>();
+        long totalBytes=0,workNanos=0;
+        for(int batch=0;batch<count;batch+=parallel){
+            int offset=batch;
+            var futures=new ArrayList<CompletableFuture<LodModel>>();
+            long start=System.nanoTime();
+            for(int j=0;j<parallel;j++){
+                long submitted=System.nanoTime();
+                var f=dh.getLod(id,position(baseX+(offset+j)*8,baseZ));
+                futures.add(f.thenApply(model->{synchronized(samples){samples.add(ms(submitted));}return model;}));
+            }
+            await(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)));
+            workNanos+=System.nanoTime()-start;
+            for(var future:futures){
+                var model=future.join();
+                require(all(decode(plugin,model,height,true).steps(),GenerationStep.SURFACE.value),"Concurrent tile not synthetic");
+                totalBytes+=model.getData().length;
+            }
+        }
+        for(int i=0;i<count;i++){
+            state(world,baseX+i*8,baseZ,ChunkGenerationState.NOT_GENERATED);
+            assertRegionAbsent(folder,baseX+i*8,baseZ);
+            require(!await(dh.getLodRepository().lodExistsAsync(id,baseX+i*8,baseZ)),"Concurrent synthetic SQLite row");
+        }
+        samples.sort(Double::compare);
+        getLogger().info(String.format(Locale.ROOT,"SMOKE_CONCURRENT sections=%d concurrency=%d columns=%d chunks_unchanged=%d elapsed_ms=%.2f sections_per_s=%.2f p50_ms=%.2f p95_ms=%.2f bytes=%d",
+            count,parallel,count*4096,count*16,workNanos/1e6,count/(workNanos/1e9),samples.get((int)Math.ceil(.5*count)-1),samples.get((int)Math.ceil(.95*count)-1),totalBytes));
+        // Paired comparison on the same first two coordinates, with the same section concurrency.
+        // Intentional real generation occurs only in the disposable CI world, after no-write checks.
+        var loads=new ArrayList<CompletableFuture<org.bukkit.Chunk>>();
+        long baseline=System.nanoTime();
+        for(int i=0;i<parallel;i++)for(int x=0;x<4;x++)for(int z=0;z<4;z++)
+            loads.add(world.getChunkAtAsync((baseX+i*8)*4+x,baseZ*4+z,true));
+        await(CompletableFuture.allOf(loads.toArray(CompletableFuture[]::new)));
+        for(var f:loads)require(f.join()!=null,"Paired baseline chunk missing");
+        double gen=ms(baseline);
+        for(int i=0;i<parallel;i++){
+            state(world,baseX+i*8,baseZ,ChunkGenerationState.GENERATED);
+            dh.touchLod(id,(baseX+i*8)*64,baseZ*64,"smoke paired baseline");
+        }
+        long buildStart=System.nanoTime();
+        var realFutures=new ArrayList<CompletableFuture<LodModel>>();
+        for(int i=0;i<parallel;i++)realFutures.add(dh.getLod(id,position(baseX+i*8,baseZ)));
+        await(CompletableFuture.allOf(realFutures.toArray(CompletableFuture[]::new)));
+        double realMs=ms(buildStart);
+        for(var f:realFutures)require(all(decode(plugin,f.join(),height,false).steps(),GenerationStep.LIGHT.value),"Paired baseline did not become real");
+        for(int i=parallel;i<count;i++){
+            state(world,baseX+i*8,baseZ,ChunkGenerationState.NOT_GENERATED);
+            assertRegionAbsent(folder,baseX+i*8,baseZ);
+        }
+        getLogger().info(String.format(Locale.ROOT,"SMOKE_PAIRED sections=%d concurrency=%d generation_ms=%.2f real_lod_ms=%.2f total_ms=%.2f",parallel,parallel,gen,realMs,gen+realMs));
     }
 
     private record Decoded(byte[] steps,List<String> mappings){}

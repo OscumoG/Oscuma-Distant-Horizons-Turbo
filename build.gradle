@@ -149,3 +149,10 @@ tasks.register('testLegacyLodBounds', JavaExec) {
     mainClass = 'oscuma.dhturbo.LegacyLodBoundsTest'
 }
 tasks.named('testTurboCore') { dependsOn 'testLegacyLodBounds' }
+
+tasks.register('testTurboLoadGate', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.TurboLoadGateTest'
+}
+tasks.named('testTurboCore') { dependsOn 'testTurboLoadGate' }

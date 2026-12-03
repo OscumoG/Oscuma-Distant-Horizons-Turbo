@@ -260,5 +260,9 @@ scheduler_threads: 4
 turbo_enabled: false
 turbo_workers: 2
 turbo_pending: 16
+# Pressure guard: reduce new work when CPU is busy; pause if schedulers are delayed.
+# Scheduler delay is not a per-region MSPT measurement. CPU limit 0 disables CPU throttling.
+turbo_load_guard: true
+turbo_cpu_limit_percent: 90
 
 config_version: 13

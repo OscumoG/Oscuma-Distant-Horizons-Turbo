@@ -53,6 +53,8 @@ public class DhSupportBukkitPlugin extends JavaPlugin
 
     protected BukkitScheduler scheduler;
 
+    private oscuma.dhturbo.TurboPressureMonitor turboPressure;
+
     @Override
     public void onEnable()
     {
@@ -86,6 +88,8 @@ public class DhSupportBukkitPlugin extends JavaPlugin
         this.dhSupport.setScheduler(this.scheduler);
 
         this.dhSupport.onEnable();
+        if(this.dhSupport.getConfig().getBool("turbo_load_guard",true))
+            this.turboPressure=new oscuma.dhturbo.TurboPressureMonitor(this,this.dhSupport);
 
         int lodRefreshInterval = this.getDhSupport().getConfig().getInt(DhsConfig.LOD_REFRESH_INTERVAL) * 20;
 
@@ -106,6 +110,7 @@ public class DhSupportBukkitPlugin extends JavaPlugin
     @Override
     public void onDisable()
     {
+        if(this.turboPressure!=null){this.turboPressure.close();this.turboPressure=null;}
         if (this.metrics != null) {
             this.metrics.shutdown();
         }

@@ -25,6 +25,9 @@ shutil.copy2(a.plugin.resolve(), plugins / "OscumaTurbo.jar")
 shutil.copy2(a.probe.resolve(), plugins / "OscumaTurboSmoke.jar")
 config = a.config.read_text(encoding="utf-8")
 config = config.replace("turbo_enabled: false", "turbo_enabled: true").replace("lod_refresh_interval: 15", "lod_refresh_interval: 3600")
+# Controlled benchmark: avoid CI runner CPU contention influencing admission.
+# Guard transitions are tested separately; the production default remains enabled.
+config = config.replace("turbo_load_guard: true", "turbo_load_guard: false")
 config += "\ngenerate_new_chunks: false\ncheck_for_updates: false\n"
 (plugins / "DHSupport" / "config.yml").write_text(config, encoding="utf-8")
 (work / "eula.txt").write_text("eula=true\n")

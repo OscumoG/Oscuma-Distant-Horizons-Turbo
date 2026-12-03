@@ -192,12 +192,15 @@ public class LodHandler
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), responseMessage);
                 })
                 .exceptionally((exception) -> {
-                    exception.printStackTrace();
+                    Throwable cause=exception;
+                    while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                    boolean retryable=cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException;
+                    if(!retryable)cause.printStackTrace();
 
                     ExceptionMessage exceptionMessage = new ExceptionMessage();
                     exceptionMessage.isResponseTo(requestMessage);
-                    exceptionMessage.setTypeId(ExceptionMessage.TYPE_REQUEST_REJECTED);
-                    exceptionMessage.setMessage("Internal error");
+                    exceptionMessage.setTypeId(retryable?ExceptionMessage.TYPE_RATE_LIMITED:ExceptionMessage.TYPE_REQUEST_REJECTED);
+                    exceptionMessage.setMessage(retryable?"Turbo temporarily busy; retry later":"Internal error");
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
 
                     return null;
