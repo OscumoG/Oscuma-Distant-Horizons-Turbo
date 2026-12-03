@@ -122,6 +122,8 @@ final class VirtualLevel {
     /** No actual or detached chunks are exposed; vegetation writes are held only in this bounded map. */
     private final int minX,minZ,size;
     private final RandomSource random;
+    private long mutations;
+    long mutations(){return mutations;}
     /** The level features and structure pieces are placed on. */
     final WorldGenLevel view = new View();
 
@@ -188,6 +190,7 @@ final class VirtualLevel {
         if(!inside(pos))return false;
         if(writes.size()>=200000&&!writes.containsKey(pos.asLong()))throw new IllegalStateException("Virtual vegetation write budget exceeded");
         writes.put(pos.asLong(), state);
+        mutations++;
         if (!state.isAir()) {
             long column = ChunkPos.pack(pos.getX(), pos.getZ());
             if (pos.getY() + 1 > placedTops.getOrDefault(column, Integer.MIN_VALUE)) {
@@ -207,10 +210,6 @@ final class VirtualLevel {
             super("Virtual level has no entities");
         }
 
-        @Override
-        public synchronized Throwable fillInStackTrace() {
-            return this;
-        }
     }
 
     private static UnsupportedOperationException unsupported(String method) {

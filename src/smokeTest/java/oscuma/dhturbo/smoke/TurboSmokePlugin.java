@@ -98,8 +98,12 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
 
         concurrentSynthetic(world,id,dh,plugin,folder,height);
         var stats=dh.getTurboVegetationStats(id);
-        getLogger().info("SMOKE_VEGETATION replay_tiles="+stats.replayTiles()+" fallback_tiles="+stats.fallbackTiles()+" approximate_tiles="+stats.approximateTiles());
+        getLogger().info("SMOKE_VEGETATION replay_tiles="+stats.replayTiles()+" fallback_tiles="+stats.fallbackTiles()+" approximate_tiles="+stats.approximateTiles()+" native_tree_columns="+stats.nativeTreeColumns()+" native_plant_columns="+stats.nativePlantColumns());
         require(stats.replayTiles()+stats.fallbackTiles()+stats.approximateTiles()>=10,"Vegetation not used for cold sections");
+        if("replay".equalsIgnoreCase(dh.getWorldInterface(id).getConfig().getString("turbo_vegetation","approximate"))){
+            require(stats.replayTiles()>0,"No native replay tiles");
+            require(stats.nativeTreeColumns()>0,"No actual replayed tree columns");
+        }
 
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();

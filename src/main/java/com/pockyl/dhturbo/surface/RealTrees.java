@@ -350,17 +350,25 @@ public final class RealTrees {
         for (int index : features) {
             if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
             random.setFeatureSeed(decorationSeed, index, STEP);
+            long before=level.mutations();
             try {
                 new FeaturePlacer(level.view, generator).placeWithBiomeCheck(stepFeatures.get(index), random, origin);
+            } catch (VirtualLevel.NoEntities e) {
+                // Like upstream, permit a late entity hook only after virtual blocks were written.
+                // A live-level hook before placement is a real failure, not a successful tree.
+                if(level.mutations()==before)reportFailure(e);
             } catch (java.util.concurrent.CancellationException e) { throw e;
             } catch (RuntimeException | LinkageError e) {
-                failures.increment();
-                String key = e.getClass().getName() + ": " + e.getMessage();
-                if (REPORTED.size() < 20 && REPORTED.putIfAbsent(key, Boolean.TRUE) == null) {
-                    java.util.logging.Logger.getLogger("OscumaDH-Turbo").log(java.util.logging.Level.WARNING, "Vegetation replay feature failure: " + key, e);
-                }
+                reportFailure(e);
             }
         }
+    }
+
+    private void reportFailure(Throwable e){
+        failures.increment();
+        String key=e.getClass().getName()+": "+e.getMessage();
+        if(REPORTED.size()<20&&REPORTED.putIfAbsent(key,Boolean.TRUE)==null)
+            java.util.logging.Logger.getLogger("OscumaDH-Turbo").log(java.util.logging.Level.WARNING,"Vegetation replay feature failure: "+key,e);
     }
 
     private int[] treeIndices(Holder<Biome> biome) {

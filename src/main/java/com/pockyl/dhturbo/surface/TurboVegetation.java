@@ -14,7 +14,7 @@ public final class TurboVegetation {
     public enum Mode { OFF, APPROXIMATE, REPLAY;
         public static Mode parse(String raw){return valueOf(raw.trim().toUpperCase(Locale.ROOT));}
     }
-    public record Stats(long replayTiles,long fallbackTiles,long approximateTiles){}
+    public record Stats(long replayTiles,long fallbackTiles,long approximateTiles,long nativeTreeColumns,long nativePlantColumns){}
     public record Decoration(FakeTrees.Canopy canopy,BlockState top,BlockState plant){}
     private final SurfaceSampler sampler;
     private final VanillaSurface surface;
@@ -23,13 +23,14 @@ public final class TurboVegetation {
     private final ThreadLocal<RealTrees> replay;
     private static final java.util.Set<String> REPORTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final LongAdder replayTiles=new LongAdder(),fallbackTiles=new LongAdder(),approximateTiles=new LongAdder();
+    private final LongAdder nativeTreeColumns=new LongAdder(),nativePlantColumns=new LongAdder();
     public TurboVegetation(NoiseBasedChunkGenerator generator,RegistryAccess registries,DimensionType dimension,
                            SurfaceSampler sampler,VanillaSurface surface,long seed,Mode mode){
         this.sampler=sampler;this.surface=surface;this.seed=seed;this.mode=mode;
         replay=ThreadLocal.withInitial(()->new RealTrees(generator,sampler,seed,registries,dimension,true));
     }
     public int margin(){return mode==Mode.REPLAY?8:4;}
-    public Stats stats(){return new Stats(replayTiles.sum(),fallbackTiles.sum(),approximateTiles.sum());}
+    public Stats stats(){return new Stats(replayTiles.sum(),fallbackTiles.sum(),approximateTiles.sum(),nativeTreeColumns.sum(),nativePlantColumns.sum());}
     public RealTrees.TileTrees prepare(SurfaceTile area,int minX,int minZ,int width){
         if(mode==Mode.OFF)return null;
         if(mode==Mode.APPROXIMATE){approximateTiles.increment();return null;}
@@ -60,6 +61,8 @@ public final class TurboVegetation {
         if(!base.getFluidState().isEmpty()||base.isAir()||column.top()!=ground)return new Decoration(null,null,null);
         if(placed!=null){
             int i=localX+localZ*width;var canopy=placed.canopies()[i];
+            if(canopy!=null&&canopy.spans().stream().anyMatch(span->span.block().is(net.minecraft.tags.BlockTags.LEAVES)||span.block().is(net.minecraft.tags.BlockTags.LOGS)))nativeTreeColumns.increment();
+            if(placed.plants()[i]!=null)nativePlantColumns.increment();
             if(canopy==null&&!replay.get().replaysTrees(column.biome())&&treeSoil(base))
                 canopy=FakeTrees.at(seed,x,z,1,BiomeLook.of(column.biome()));
             return new Decoration(canopy,placed.tops()[i],placed.plants()[i]);
