@@ -57,11 +57,11 @@ public final class VanillaSurface {
     private final long zoomSeed;
     private final ThreadLocal<Pass> passes = new ThreadLocal<>();
 
-    public VanillaSurface(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, long seed) {
+    public VanillaSurface(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, long seed, boolean flatBedrock) {
         PaperMaterialAccess.verify();
         this.sampler = sampler;
         this.settings = generator.generatorSettings().value();
-        this.rules = withoutVeins(settings.materialRule().value());
+        this.rules = withoutVeins(settings.materialRule().value(), flatBedrock);
         this.system = sampler.randomState().surfaceSystem();
         this.heightAccessor = LevelHeightAccessor.create(sampler.minY(), sampler.maxY() - sampler.minY());
         this.context = new WorldGenerationContext(generator, heightAccessor);
@@ -70,12 +70,12 @@ public final class VanillaSurface {
     }
 
     /** The rule without its ore veins; vanilla's stand at the top of its sequence, beside the surface. */
-    private static MaterialRule withoutVeins(MaterialRule rule) {
+    private static MaterialRule withoutVeins(MaterialRule rule, boolean flatBedrock) {
         return switch (rule) {
-            case MaterialRule.HolderHolder(Holder<MaterialRule> holder) -> withoutVeins(holder.value());
-            case ConditionRule(var condition, MaterialRule then) -> new ConditionRule(condition, withoutVeins(then));
+            case MaterialRule.HolderHolder(Holder<MaterialRule> holder) -> withoutVeins(holder.value(), flatBedrock);
+            case ConditionRule(var condition, MaterialRule then) -> new ConditionRule(DetachedBedrockCondition.detach(condition, flatBedrock), withoutVeins(then, flatBedrock));
             case SequenceRule(List<MaterialRule> sequence) -> new SequenceRule(sequence.stream()
-                    .filter(entry -> !veins(entry)).map(VanillaSurface::withoutVeins).toList());
+                    .filter(entry -> !veins(entry)).map(entry -> withoutVeins(entry, flatBedrock)).toList());
             default -> rule;
         };
     }

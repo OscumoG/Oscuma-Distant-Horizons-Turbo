@@ -23,11 +23,11 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
     private final UnaryOperator<HybridLodBuilder.Layer> mapping;
 
     public TurboSurfaceEngine(NoiseBasedChunkGenerator generator, RegistryAccess registries, long seed,
-                              int minY, int maxY, UnaryOperator<HybridLodBuilder.Layer> mapping) {
+                              int minY, int maxY, boolean flatBedrock, UnaryOperator<HybridLodBuilder.Layer> mapping) {
         this.sampler = new SurfaceSampler(registries, generator.generatorSettings().value(), generator.getBiomeSource(), seed);
         if (sampler.minY() != minY || sampler.maxY() != maxY)
             throw new IllegalArgumentException("Noise bounds differ from level bounds");
-        this.surface = new VanillaSurface(generator, sampler, seed);
+        this.surface = new VanillaSurface(generator, sampler, seed, flatBedrock);
         this.stone = generator.generatorSettings().value().defaultBlock();
         this.minY=minY; this.maxY=maxY; this.mapping=Objects.requireNonNull(mapping);
     }
