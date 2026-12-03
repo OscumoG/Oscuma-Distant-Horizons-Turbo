@@ -103,7 +103,8 @@ public final class RealStructures {
     /** A structure whose top is this far under the ground at its center is buried and left out. */
     private static final int UNDERGROUND_MARGIN = 8;
 
-    private final SampledHeightGenerator generator;
+    private final NoiseBasedChunkGenerator generator;
+    private final SampledHeightGenerator sampled;
     private final SurfaceSampler sampler;
     /** Full column profiles in worlds without a single surface (the Nether, the End); null for height fields. */
     @Nullable
@@ -137,10 +138,11 @@ public final class RealStructures {
     private static final Map<String, Boolean> REPORTED = new ConcurrentHashMap<>();
 
     public RealStructures(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, StructureTemplateManager templates,
-                          long seed, RegistryAccess registries, DimensionType dimensionType) {
+                          long seed, RegistryAccess registries, DimensionType dimensionType,org.spigotmc.SpigotWorldConfig placementConfig) {
         // Structure placement asks for terrain heights all the time: answer from the sampler, not the full column.
         this.profile = null; // first Folia milestone is height-field worlds only
-        this.generator = new SampledHeightGenerator(generator, sampler, profile);
+        this.generator = generator;
+        this.sampled = new SampledHeightGenerator(generator, sampler, profile);
         this.sampler = sampler;
         this.templates = templates;
         this.registries = registries;
@@ -157,7 +159,7 @@ public final class RealStructures {
         sampler.binder().bind(randomState);
         // The origin only places concentric rings, which are left out below.
         this.state = ChunkGeneratorStructureState.createForNormal(randomState, seed, ChunkPos.ZERO, generator.getBiomeSource(),
-                registries.lookupOrThrow(Registries.STRUCTURE_SET));
+                registries.lookupOrThrow(Registries.STRUCTURE_SET), placementConfig);
         this.sets = state.possibleStructureSets().stream()
                 .filter(set -> set.value().placement() instanceof RandomSpreadStructurePlacement)
                 .filter(set -> set.value().structures().stream().allMatch(e -> e.structure().unwrapKey().map(k -> k.identifier().getNamespace().equals("minecraft")).orElse(false)))
@@ -291,7 +293,9 @@ public final class RealStructures {
         List<StructureStart> found = new ArrayList<>(1);
         ChunkPos chunk = new ChunkPos(chunkX, chunkZ);
         for (Holder<StructureSet> set : sets) {
-            if (!set.value().placement().isStructureChunk(state, chunkX, chunkZ)) {
+            var placement=set.value().placement();
+            var placementKey=placement instanceof ChunkGeneratorStructureState.KeyedRandomSpreadStructurePlacement keyed?keyed.key:set.unwrapKey().orElse(null);
+            if (!placement.isStructureChunk(state, chunkX, chunkZ,placementKey)) {
                 continue;
             }
             List<StructureSet.StructureSelectionEntry> entries = set.value().structures();
@@ -411,7 +415,7 @@ public final class RealStructures {
         if (profile == null) {
             // Some packs put buried structures in the surface step (Terralith's underground cabins): nothing to see.
             BlockPos center = box.getCenter();
-            return box.maxY() >= generator.ground(center.getX(), center.getZ()) - UNDERGROUND_MARGIN;
+            return box.maxY() >= sampled.ground(center.getX(), center.getZ()) - UNDERGROUND_MARGIN;
         }
         return true;
     }
@@ -630,7 +634,7 @@ public final class RealStructures {
                 // Pieces look past their box now and then (a shipwreck averages the ground under its unrotated
                 // template): the terrain there is sampled on demand.
                 return i < 0 || j < 0 || i >= groundSize || j >= groundSize
-                        ? generator.ground(x, z) : ground[i + j * groundSize];
+                        ? sampled.ground(x, z) : ground[i + j * groundSize];
             }
 
             @Override
@@ -740,7 +744,7 @@ public final class RealStructures {
                 int i = Math.floorDiv(dx, cell);
                 int j = Math.floorDiv(dz, cell);
                 if (i < 0 || j < 0 || i > maxIndex || j > maxIndex) {
-                    return generator.ground(x, z);
+                    return sampled.ground(x, z);
                 }
                 double fx = (dx - i * cell) / (double) cell;
                 double fz = (dz - j * cell) / (double) cell;

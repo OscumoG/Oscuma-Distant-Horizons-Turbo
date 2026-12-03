@@ -22,7 +22,7 @@ import java.util.Arrays;
  * each by computing the density of the whole column. Here a height costs a few probes and the interpolation between
  * cell corners, the same terrain the distant tiles show. Caves and aquifers are not part of it.
  */
-final class SampledHeightGenerator extends NoiseBasedChunkGenerator {
+final class SampledHeightGenerator {
     /** Corner values per thread; reset when large (neighbouring calls share corners). */
     private static final int CORNER_CACHE = 8192;
 
@@ -46,7 +46,6 @@ final class SampledHeightGenerator extends NoiseBasedChunkGenerator {
     private static final int HEIGHT_CACHE = 16384;
 
     SampledHeightGenerator(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, @Nullable ProfileTerrain profile) {
-        super(generator.getBiomeSource(), generator.generatorSettings());
         NoiseGeneratorSettings settings = generator.generatorSettings().value();
         this.sampler = sampler;
         this.profile = profile;
@@ -140,7 +139,6 @@ final class SampledHeightGenerator extends NoiseBasedChunkGenerator {
         return estimate;
     }
 
-    @Override
     public int getBaseHeight(int x, int z, Heightmap.Types type, LevelHeightAccessor level, RandomState random) {
         int ground = groundWithCaves(x, z);
         int seaLevel = sampler.seaLevel();
@@ -150,7 +148,6 @@ final class SampledHeightGenerator extends NoiseBasedChunkGenerator {
         return Math.max(ground, level.getMinY());
     }
 
-    @Override
     public NoiseColumn getBaseColumn(int x, int z, LevelHeightAccessor height, RandomState random) {
         int minY = height.getMinY();
         BlockState[] states = new BlockState[height.getHeight()];

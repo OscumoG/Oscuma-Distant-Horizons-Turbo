@@ -14,8 +14,11 @@ public final class TurboStructures {
     private final RealStructures structures;
     private final LongAdder tiles=new LongAdder(),columns=new LongAdder(),failures=new LongAdder();
     public TurboStructures(NoiseBasedChunkGenerator generator,SurfaceSampler sampler,StructureTemplateManager templates,
-                           long seed,RegistryAccess registries,DimensionType dimension){
-        structures=templates==null?null:new RealStructures(generator,sampler,templates,seed,registries,dimension);
+                           long seed,RegistryAccess registries,DimensionType dimension,org.spigotmc.SpigotWorldConfig placementConfig){
+        RealStructures initialized=null;
+        if(templates!=null)try{initialized=new RealStructures(generator,sampler,templates,seed,registries,dimension,placementConfig);}
+        catch(RuntimeException|LinkageError e){failures.increment();java.util.logging.Logger.getLogger("OscumaDH-Turbo").log(java.util.logging.Level.WARNING,"Structure engine disabled for incompatible generation context",e);}
+        structures=initialized;
     }
     public List<RealStructures.Built> prepare(SurfaceTile area,int minX,int minZ,int width){
         if(structures==null)return List.of();
@@ -38,7 +41,7 @@ public final class TurboStructures {
     }
     public RealStructures.Column column(List<RealStructures.Built> built,int x,int z){
         var c=RealStructures.columnFor(built,x,z,1);
-        if(c!=null)columns.increment();
+        if(c!=null&&c.top()!=Integer.MIN_VALUE)columns.increment();
         return c;
     }
     public Stats stats(){return new Stats(tiles.sum(),columns.sum(),failures.sum());}
