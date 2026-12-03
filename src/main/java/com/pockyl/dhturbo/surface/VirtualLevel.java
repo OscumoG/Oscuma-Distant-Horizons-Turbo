@@ -212,9 +212,12 @@ final class VirtualLevel {
 
     /** Thrown when a feature or piece wants to spawn an entity; its blocks are placed by then. */
     static final class NoEntities extends UnsupportedOperationException {
-        NoEntities() {
-            super("Virtual level has no entities");
+        private final boolean afterTemplateBlocks;
+        NoEntities(){this(false);}
+        NoEntities(boolean afterTemplateBlocks){
+            super("Virtual level has no entities");this.afterTemplateBlocks=afterTemplateBlocks;
         }
+        boolean afterTemplateBlocks(){return afterTemplateBlocks;}
 
     }
 
@@ -477,8 +480,14 @@ final class VirtualLevel {
             // This narrow exception also covers nested vanilla placed-feature selectors.
             if (PLACEMENT_CALLER.getCallerClass()==net.minecraft.world.level.levelgen.placement.PlacementContext.class)
                 return null;
-            // All other callers, including entity creation and plugin hooks, fail closed.
-            throw new NoEntities();
+            // StructureTemplate.placeEntities runs only after the template's block pass.
+            // A chunk may contain only an entity from a piece, with zero block writes.
+            // Abort this visual-only entity phase without discarding the already painted structure.
+            boolean templateEntity=PLACEMENT_CALLER.walk(frames->frames.skip(1).findFirst().map(frame->
+                frame.getClassName().equals("net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate")
+                &&frame.getMethodName().equals("createEntityIgnoreException")).orElse(false));
+            // Never return a real Level, including to template entity creation.
+            throw new NoEntities(templateEntity);
         }
 
         @Override

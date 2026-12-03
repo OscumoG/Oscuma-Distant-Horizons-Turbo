@@ -842,7 +842,7 @@ public final class RealStructures {
                         try (var processors=DetachedStructureProcessors.adapt(piece,seed)) {
                             piece.postProcess(level.view, null, generator, random, area, chunk, pivot);
                         } catch (VirtualLevel.NoEntities e) {
-                            if(level.mutations()==before)throw e;
+                            if(!e.afterTemplateBlocks()&&level.mutations()==before)throw e;
                         }
                     }
                 }
@@ -850,7 +850,7 @@ public final class RealStructures {
                 try {
                     structure.afterPlace(level.view, null, generator, random, area, chunk, new PiecesContainer(pieces));
                 } catch (VirtualLevel.NoEntities e) {
-                    if(level.mutations()==before)throw e;
+                    if(!e.afterTemplateBlocks()&&level.mutations()==before)throw e;
                 }
             }
         }
