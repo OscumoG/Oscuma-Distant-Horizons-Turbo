@@ -355,9 +355,9 @@ public final class RealTrees {
             } catch (java.util.concurrent.CancellationException e) { throw e;
             } catch (RuntimeException | LinkageError e) {
                 failures.increment();
-                String key = stepFeatures.get(index) + ": " + e;
+                String key = e.getClass().getName() + ": " + e.getMessage();
                 if (REPORTED.size() < 20 && REPORTED.putIfAbsent(key, Boolean.TRUE) == null) {
-                    java.util.logging.Logger.getLogger("OscumaDH-Turbo").fine("Vegetation feature could not run virtually: " + key);
+                    java.util.logging.Logger.getLogger("OscumaDH-Turbo").log(java.util.logging.Level.WARNING, "Vegetation replay feature failure: " + key, e);
                 }
             }
         }
