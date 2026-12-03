@@ -1,0 +1,129 @@
+plugins {
+    id 'java'
+    id 'io.papermc.paperweight.userdev' version '2.0.0-beta.24'
+    id 'com.gradleup.shadow' version '9.6.1'
+}
+
+group = 'no.jckf.dhs'
+version = '0.1.0-dev'
+description = 'Distant Horizons Support'
+
+java {
+    toolchain.languageVersion.set(JavaLanguageVersion.of(25))
+}
+
+def paperVersions = [
+    '26.3',
+]
+
+repositories {
+    mavenCentral()
+    maven { url = 'https://repo.papermc.io/repository/maven-public/' }
+    maven { url = 'https://repo.tcoded.com/releases' }
+}
+
+configurations {
+    shade
+    implementation {
+        extendsFrom shade
+    }
+}
+
+dependencies {
+    compileOnly 'org.jetbrains:annotations:26.1.0'
+
+    paperweight.paperDevBundle(providers.gradleProperty('paperBundle').orElse('26.3.build.258-stable').get())
+    implementation 'com.google.guava:guava:33.6.0-jre'
+
+    shade 'org.bstats:bstats-bukkit:3.2.1'
+    shade 'org.json:json:20260719'
+    shade 'org.tukaani:xz:1.12'
+    shade 'com.tcoded:FoliaLib:0.5.2'
+
+    testImplementation 'junit:junit:4.13.2'
+}
+
+paperVersions.each { mcVersion ->
+    def taskSuffix = mcVersion.replace('.', '_')
+    def taskName = "buildJar_${taskSuffix}"
+    def outputDir = file("build/libs/$mcVersion")
+
+    def apiVersion = mcVersion.tokenize('.')[0..1].join('.')
+
+    def sourceSetName = "main"
+
+    // Custom processResources task per version
+    def processTask = tasks.register("processResources_${taskSuffix}", Copy) {
+        from(sourceSets[sourceSetName].resources.srcDirs)
+        into(layout.buildDirectory.dir("resources-processed/$mcVersion"))
+
+        include '**/*.yml'
+
+        expand(
+            version: project.version,
+            'mainClass': 'no.jckf.dhsupport.bukkit.DhSupportBukkitPlugin',
+            'mcApiVersion': apiVersion,
+        )
+    }
+
+    configurations {
+        "compileOnly${mcVersion}" {
+            canBeResolved = true
+        }
+    }
+
+    dependencies {
+        // Paper API and NMS supplied by paperweight-userdev above.
+    }
+
+    task(taskName, type: com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar) {
+        group = 'build'
+
+        archiveBaseName.set("Oscuma-Distant-Horizons-Turbo")
+        archiveVersion.set(version)
+        destinationDirectory.set(outputDir)
+
+        // Use processed resources as input
+        // Exclude raw YAML to avoid unprocessed plugin.yml in final JAR
+        from(sourceSets.main.output) {
+            exclude '**/*.yml'
+        }
+
+        from(layout.buildDirectory.dir("resources-processed/$mcVersion"))
+
+        configurations = [project.configurations.shade]
+
+        relocate 'org.bstats', 'no.jckf.dhsupport.bstats'
+        relocate 'org.json', 'no.jckf.dhsupport.json'
+        relocate 'org.tukaani.xz', 'no.jckf.dhsupport.xz'
+        relocate 'com.tcoded.folialib', 'no.jckf.dhsupport.folialib'
+
+        exclude 'org/jetbrains/**'
+        exclude 'org/intellij/**'
+
+        from("LICENSE") { into "licenses"; rename { "DHS-GPL.txt" } }
+        from("licenses") { into "licenses" }
+        dependsOn processTask
+    }
+
+    build.dependsOn(taskName)
+}
+
+sourceSets {
+    standaloneTest {
+        java.srcDir 'src/standaloneTest/java'
+        compileClasspath += sourceSets.main.output + configurations.compileClasspath
+        runtimeClasspath += output + sourceSets.main.output + configurations.runtimeClasspath + configurations.compileClasspath
+    }
+}
+tasks.register('testHybridLod', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.HybridLodBuilderTest'
+}
+tasks.register('testSectionQueue', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.SectionWorkQueueTest'
+}
+tasks.register('testTurboCore') { dependsOn 'testHybridLod', 'testSectionQueue' }

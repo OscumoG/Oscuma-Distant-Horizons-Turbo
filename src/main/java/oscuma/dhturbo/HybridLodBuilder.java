@@ -6,7 +6,7 @@ import no.jckf.dhsupport.core.bytestream.Encoder;
 import no.jckf.dhsupport.core.dataobject.*;
 import no.jckf.dhsupport.core.enums.*;
 import no.jckf.dhsupport.core.world.WorldInterface;
-import no.jckf.dhsupport.xz.*;
+import org.tukaani.xz.*;
 
 /** Pure section assembly. Callers must supply immutable snapshots and an audited noise-only sampler. */
 public final class HybridLodBuilder {

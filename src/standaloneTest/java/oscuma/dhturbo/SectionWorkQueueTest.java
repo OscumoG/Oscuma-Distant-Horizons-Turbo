@@ -1,0 +1,30 @@
+package oscuma.dhturbo;
+import java.time.Duration;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class SectionWorkQueueTest {
+    static void check(boolean yes){if(!yes)throw new AssertionError();}
+    static void await(CountDownLatch latch){try{check(latch.await(5,TimeUnit.SECONDS));}catch(InterruptedException e){Thread.currentThread().interrupt();throw new CancellationException();}}
+    static void fails(CompletableFuture<?> f,Class<? extends Throwable> type){
+        try{f.get(5,TimeUnit.SECONDS);throw new AssertionError("Expected failure");}catch(ExecutionException e){check(type.isInstance(e.getCause()));}
+        catch(CancellationException e){check(type.isInstance(e));}catch(Exception e){throw new AssertionError(e);}
+    }
+    public static void main(String[] args)throws Exception{
+        var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var calls=new AtomicInteger();
+        try(var queue=new SectionWorkQueue<String,String>(1,2,2,8,Duration.ofMinutes(5),String::length)){
+            var first=queue.submit("a",()->{calls.incrementAndGet();entered.countDown();await(release);return "aaaa";});await(entered);
+            var duplicate=queue.submit("a",()->{throw new AssertionError("duplicate ran");});
+            var cancelled=queue.submit("a",()->{throw new AssertionError("duplicate ran");});cancelled.cancel(true);
+            var second=queue.submit("b",()->"bbbb");fails(queue.submit("c",()->"cccc"),RejectedExecutionException.class);
+            release.countDown();check(first.get(5,TimeUnit.SECONDS).equals("aaaa"));check(duplicate.get().equals("aaaa"));check(second.get().equals("bbbb"));check(calls.get()==1);
+            check(queue.submit("a",()->{throw new AssertionError("cache miss");}).get().equals("aaaa"));
+            check(queue.submit("c",()->"cccc").get().equals("cccc"));check(queue.submit("b",()->"new").get().equals("new"));
+            var e=new CountDownLatch(1);var r=new CountDownLatch(1);var stale=queue.submit("d",()->{e.countDown();await(r);return "old";});await(e);queue.invalidate("d");r.countDown();fails(stale,CancellationException.class);
+            check(queue.submit("d",()->"fresh").get().equals("fresh"));queue.invalidateMatching(k->k.equals("d"));check(queue.submit("d",()->"again").get().equals("again"));
+            fails(queue.submit("err",()->{throw new IllegalArgumentException();}),IllegalArgumentException.class);check(queue.submit("err",()->"ok").get().equals("ok"));
+            var hold=new CountDownLatch(1);var stop=queue.submit("stop",()->{hold.countDown();await(new CountDownLatch(1));return "no";});await(hold);queue.close();fails(stop,CancellationException.class);fails(queue.submit("x",()->"x"),RejectedExecutionException.class);
+        }
+        System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, retry, shutdown");
+    }
+}
