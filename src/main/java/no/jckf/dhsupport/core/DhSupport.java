@@ -203,6 +203,7 @@ public class DhSupport implements Configurable
     }
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
     public com.pockyl.dhturbo.surface.TurboVegetation.Stats getTurboVegetationStats(UUID id){return this.turbo.vegetationStats(id);}
+    public com.pockyl.dhturbo.surface.TurboStructures.Stats getTurboStructureStats(UUID id){return this.turbo.structureStats(id);}
 
     public boolean isPaused()
     {

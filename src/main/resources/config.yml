@@ -267,5 +267,7 @@ turbo_cpu_limit_percent: 90
 # Vegetation: off (surface only), approximate (fast biome-shaped trees and plants),
 # replay (experimental virtual vegetation; falls back to approximate if a feature requires a live world).
 turbo_vegetation: approximate
+# Experimental detached replay of vanilla surface structures. Disabled until explicitly enabled.
+turbo_structures: false
 
 config_version: 13

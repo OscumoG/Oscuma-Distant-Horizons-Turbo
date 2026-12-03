@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           candidate=$(find candidate -type f -name '*.jar' -print -quit)
-          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-replay" --vegetation replay
+          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-replay" --vegetation replay --structures
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -105,6 +105,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             require(stats.nativeTreeColumns()>0,"No actual replayed tree columns");
         }
 
+        if(dh.getWorldInterface(id).getConfig().getBool("turbo_structures",false))testStructures(world,id,dh,plugin,folder,height);
+
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)
@@ -199,6 +201,24 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             assertRegionAbsent(folder,baseX+i*8,baseZ);
         }
         getLogger().info(String.format(Locale.ROOT,"SMOKE_PAIRED sections=%d concurrency=%d generation_ms=%.2f real_lod_ms=%.2f total_ms=%.2f",parallel,parallel,gen,realMs,gen+realMs));
+    }
+
+    private void testStructures(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
+        // Look for a structure in a bounded set of isolated, previously ungenerated sections.
+        // A pass requires actual overlay columns, not merely successful initialization.
+        int tested=0;
+        for(int i=0;i<48&&dh.getTurboStructureStats(id).paintedColumns()==0;i++){
+            int x=4608+i*8,z=4608+(i%4)*8;
+            state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
+            var m=await(dh.getLod(id,position(x,z)));
+            require(all(decode(plugin,m,height,true).steps(),GenerationStep.SURFACE.value),"Structure tile not synthetic");
+            state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
+            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure tile wrote SQLite");
+            tested++;
+        }
+        var stats=dh.getTurboStructureStats(id);
+        getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" extra_tested="+tested);
+        require(stats.paintedColumns()>0,"No structure overlay observed");
     }
 
     private record Decoded(byte[] steps,List<String> mappings){}

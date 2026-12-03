@@ -15,6 +15,7 @@ p.add_argument("--probe", required=True, type=pathlib.Path)
 p.add_argument("--config", required=True, type=pathlib.Path)
 p.add_argument("--work", required=True, type=pathlib.Path)
 p.add_argument("--vegetation", choices=["off","approximate","replay"],default="approximate")
+p.add_argument("--structures",action="store_true")
 a = p.parse_args()
 work = a.work.resolve()
 if work.exists():
@@ -30,6 +31,7 @@ config = config.replace("turbo_enabled: false", "turbo_enabled: true").replace("
 # Guard transitions are tested separately; the production default remains enabled.
 config = config.replace("turbo_load_guard: true", "turbo_load_guard: false")
 config = config.replace("turbo_vegetation: approximate", "turbo_vegetation: "+a.vegetation)
+if a.structures: config=config.replace("turbo_structures: false","turbo_structures: true")
 config += "\ngenerate_new_chunks: false\ncheck_for_updates: false\n"
 (plugins / "DHSupport" / "config.yml").write_text(config, encoding="utf-8")
 (work / "eula.txt").write_text("eula=true\n")

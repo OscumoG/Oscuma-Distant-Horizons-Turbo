@@ -14,6 +14,8 @@ import org.bukkit.craftbukkit.CraftWorld;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
 import com.pockyl.dhturbo.surface.TurboVegetation;
+import com.pockyl.dhturbo.surface.TurboStructures;
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
@@ -22,7 +24,7 @@ import java.util.concurrent.*;
 public final class TurboSectionService implements AutoCloseable {
     public static final String ENABLED="turbo_enabled";
     private record Key(UUID world,int x,int z) {}
-    private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, TurboVegetation.Mode vegetation,
+    private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, TurboVegetation.Mode vegetation,StructureTemplateManager templates,
                            Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine) {}
     private record Snapshot(int x,int z,ChunkSnapshot chunk) {}
     private final DhSupport dh;
@@ -49,6 +51,7 @@ public final class TurboSectionService implements AutoCloseable {
             if(mapped!=null&&!mapped.equals(shortKey))materialMap.put(full,Utils.namespaceKey(mapped));
         }
         worlds.put(id,new Context(world,id,generator,level.registryAccess(),level.getSeed(),world.getMinHeight(),world.getMaxHeight(),level.paperConfig().environment.generateFlatBedrock,level.dimensionType(),TurboVegetation.Mode.parse(view.getConfig().getString("turbo_vegetation","approximate")),
+                view.getConfig().getBool("turbo_structures",false)&&level.getServer().getWorldGenSettings().options().generateStructures()?level.getStructureTemplateManager():null,
                 Map.copyOf(materialMap),new java.util.concurrent.atomic.AtomicReference<>()));
     }
     public void unregister(UUID id){worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));}
@@ -69,6 +72,10 @@ public final class TurboSectionService implements AutoCloseable {
     public TurboVegetation.Stats vegetationStats(UUID id){
         Context c=worlds.get(id);var engine=c==null?null:c.engine().get();
         return engine==null?new TurboVegetation.Stats(0,0,0,0,0):engine.vegetationStats();
+    }
+    public TurboStructures.Stats structureStats(UUID id){
+        Context c=worlds.get(id);var engine=c==null?null:c.engine().get();
+        return engine==null?new TurboStructures.Stats(0,0,0):engine.structureStats();
     }
     private LodModel build(Key key){
         if(!loadGate.tryAcquire(System.nanoTime()))throw new RejectedExecutionException("Turbo load guard");
@@ -140,7 +147,7 @@ public final class TurboSectionService implements AutoCloseable {
             var engine=context.engine().get();
             if(engine==null){
                 var materials=context.materialMap();
-                engine=new TurboSurfaceEngine(context.generator(),context.registry(),context.seed(),context.minY(),context.maxY(),context.flatBedrock(),context.dimension(),context.vegetation(),l->{
+                engine=new TurboSurfaceEngine(context.generator(),context.registry(),context.seed(),context.minY(),context.maxY(),context.flatBedrock(),context.dimension(),context.vegetation(),context.templates(),l->{
                     String mapped=materials.get(l.block());
                     return mapped==null?l:new HybridLodBuilder.Layer(l.biome(),mapped,Map.of(),l.bottom(),l.top(),l.sky(),l.light());
                 });
