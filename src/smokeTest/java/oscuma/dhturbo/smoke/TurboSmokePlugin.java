@@ -1,0 +1,202 @@
+package oscuma.dhturbo.smoke;
+
+import io.papermc.paper.world.chunk.ChunkGenerationState;
+import no.jckf.dhsupport.bukkit.DhSupportBukkitPlugin;
+import no.jckf.dhsupport.core.DhSupport;
+import no.jckf.dhsupport.core.dataobject.SectionPosition;
+import no.jckf.dhsupport.core.database.models.LodModel;
+import no.jckf.dhsupport.core.enums.GenerationStep;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Level;
+
+/** Real server integration probe. Installed ONLY in the ephemeral CI test instance. */
+public final class TurboSmokePlugin extends JavaPlugin implements Listener {
+    private static final int SX=4096,SZ=4096, NX=-4096,NZ=4097;
+    private final AtomicInteger unexpectedChunks=new AtomicInteger();
+    private volatile boolean checkingSynthetic;
+    private volatile UUID targetWorld;
+
+    @Override public void onEnable(){
+        // Refuse to operate anywhere except our explicitly designated disposable test world.
+        if(!Boolean.getBoolean("oscuma.turbo.smoke")) {
+            getLogger().severe("OSCUMA_TURBO_SMOKE_FAIL: missing test-only JVM flag");return;
+        }
+        getServer().getPluginManager().registerEvents(this,this);
+        getServer().getGlobalRegionScheduler().runDelayed(this,task->{
+            try {
+                World world=getServer().getWorld("oscuma-turbo-smoke");
+                if(world==null)throw new IllegalStateException("Disposable world is missing");
+                var plugin=(DhSupportBukkitPlugin)getServer().getPluginManager().getPlugin("DHSupport");
+                require(plugin!=null&&plugin.isEnabled(),"DHSupport is not enabled");
+                DhSupport dh=Objects.requireNonNull(plugin.getDhSupport());
+                UUID id=world.getUID();targetWorld=id;
+                int minY=world.getMinHeight(),maxY=world.getMaxHeight();
+                Path folder=world.getWorldFolder().toPath();
+                require(dh.getWorldInterface(id)!=null,"World not registered");
+                require(dh.getWorldInterface(id).getConfig().getBool("turbo_enabled",false),"Turbo disabled");
+                getLogger().info("SMOKE_SERVER "+getServer().getVersion()+" / "+getServer().getMinecraftVersion());
+                getServer().getAsyncScheduler().runNow(this,async->{
+                    try {
+                        runTest(world,id,dh,plugin,folder,minY,maxY);
+                        getLogger().info("OSCUMA_TURBO_SMOKE_PASS");
+                    } catch(Throwable e){getLogger().log(Level.SEVERE,"OSCUMA_TURBO_SMOKE_FAIL",e);}
+                });
+            } catch(Throwable e){getLogger().log(Level.SEVERE,"OSCUMA_TURBO_SMOKE_FAIL",e);}
+        },40L);
+    }
+
+    @EventHandler public void onChunk(ChunkLoadEvent event){
+        if(!checkingSynthetic||!event.isNewChunk()||!event.getWorld().getUID().equals(targetWorld))return;
+        int sx=Math.floorDiv(event.getChunk().getX(),4),sz=Math.floorDiv(event.getChunk().getZ(),4);
+        if((sx==SX&&sz==SZ)||(sx==NX&&sz==NZ))unexpectedChunks.incrementAndGet();
+    }
+
+    private void runTest(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int minY,int maxY) throws Exception {
+        int height=maxY-minY;
+        checkingSynthetic=true;
+        state(world,SX,SZ,ChunkGenerationState.NOT_GENERATED);
+        state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
+        assertRegionAbsent(folder,SX,SZ);assertRegionAbsent(folder,NX,NZ);
+        long begin=System.nanoTime();
+        LodModel positive=await(dh.getLod(id,position(SX,SZ)));
+        double coldMs=ms(begin);
+        Decoded first=decode(plugin,positive,height,true);
+        require(all(first.steps(),GenerationStep.SURFACE.value),"Expected synthetic SURFACE steps");
+        require(first.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:air")),"Air mapping missing");
+        require(first.mappings().size()>1,"No terrain materials");
+        long secondStart=System.nanoTime();
+        LodModel negative=await(dh.getLod(id,position(NX,NZ)));
+        Decoded second=decode(plugin,negative,height,true);
+        require(all(second.steps(),GenerationStep.SURFACE.value),"Negative tile not synthetic");
+        double secondMs=ms(secondStart);
+        long warmStart=System.nanoTime();
+        LodModel warm=await(dh.getLod(id,position(SX,SZ)));
+        require(Arrays.equals(positive.getData(),warm.getData()),"Cache changed a tile");
+        double warmMs=ms(warmStart);
+        state(world,SX,SZ,ChunkGenerationState.NOT_GENERATED);
+        state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
+        require(unexpectedChunks.get()==0,"A synthetic request generated real chunks");
+        assertRegionAbsent(folder,SX,SZ);assertRegionAbsent(folder,NX,NZ);
+        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Unexpected synthetic SQLite row");
+        require(!await(dh.getLodRepository().lodExistsAsync(id,NX,NZ)),"Unexpected synthetic SQLite row");
+        checkingSynthetic=false;
+        getLogger().info(String.format(Locale.ROOT,
+                "SMOKE_SYNTHETIC sections=2 columns=8192 chunks_unchanged=32 new_chunk_events=0 mca_files=0 first_ms=%.2f next_ms=%.2f cache_ms=%.2f bytes=%d",
+                coldMs,secondMs,warmMs,positive.getData().length+negative.getData().length));
+
+        // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
+        long realStart=System.nanoTime();
+        for(int x=0;x<4;x++)for(int z=0;z<4;z++)
+            require(await(world.getChunkAtAsync(SX*4+x,SZ*4+z,true))!=null,"Baseline chunk unavailable");
+        state(world,SX,SZ,ChunkGenerationState.GENERATED);
+        double realGenerationMs=ms(realStart);
+        // Set a uniquely identifiable marker on the region owner, then invalidate the previously cached approximation.
+        var marked=new CompletableFuture<Void>();
+        getServer().getRegionScheduler().execute(this,world,SX*4,SZ*4,()->{
+            try {
+                world.getBlockAt(SX*64,maxY-5,SZ*64).setType(Material.DIAMOND_BLOCK,false);
+                dh.touchLod(id,SX*64,SZ*64,"smoke test real terrain");
+                marked.complete(null);
+            } catch(Throwable e){marked.completeExceptionally(e);}
+        });
+        await(marked);
+        long lodStart=System.nanoTime();
+        LodModel real=await(dh.getLod(id,position(SX,SZ)));
+        double realLodMs=ms(lodStart);
+        Decoded actual=decode(plugin,real,height,false);
+        require(all(actual.steps(),GenerationStep.LIGHT.value),"Real chunk steps not LIGHT");
+        require(actual.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Real marker missing; stale synthetic LOD");
+        require(!Arrays.equals(positive.getData(),real.getData()),"Real terrain failed to replace synthetic data");
+        state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
+        assertRegionAbsent(folder,NX,NZ);
+        getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true",realGenerationMs,realLodMs));
+    }
+
+    private record Decoded(byte[] steps,List<String> mappings){}
+    private static Decoded decode(DhSupportBukkitPlugin plugin,LodModel model,int height,boolean strict) throws Exception {
+        try(var in=new DataInputStream(new ByteArrayInputStream(model.getData()))){
+            long pos=in.readLong();require((pos&255)==6,"Wrong section detail");
+            require(((int)(pos>>8)<<4>>4)==model.getX(),"Wrong section X");
+            require(((int)(pos>>36)<<4>>4)==model.getZ(),"Wrong section Z");
+            in.readInt();
+            byte[] raw=unpack(plugin,block(in));
+            for(int i=0;i<4;i++)require(in.readInt()==0,"Unexpected adjacent data");
+            byte[] steps=unpack(plugin,block(in));
+            require(steps.length==4096,"Wrong generation step count");
+            require(unpack(plugin,block(in)).length==4096,"Wrong compression type count");
+            List<String> mappings=new ArrayList<>();
+            try(var ids=new DataInputStream(new ByteArrayInputStream(unpack(plugin,block(in))))){
+                int n=ids.readInt();require(n>0&&n<1_000_000,"Invalid mapping count");
+                for(int i=0;i<n;i++){
+                    int len=ids.readUnsignedShort();byte[] bytes=ids.readNBytes(len);
+                    require(bytes.length==len,"Truncated mapping");
+                    String value=new String(bytes,StandardCharsets.UTF_8);
+                    require(value.contains("_DH-BSW_"),"Invalid mapping");mappings.add(value);
+                }
+                require(ids.read()==-1,"Extra mapping bytes");
+            }
+            require(in.readUnsignedByte()==1,"Unexpected format");
+            in.readUnsignedByte();in.readBoolean();in.readBoolean();in.readBoolean();in.readLong();in.readLong();
+            require(in.read()==-1,"Extra packet bytes");
+            try(var points=new DataInputStream(new ByteArrayInputStream(raw))){
+                for(int i=0;i<4096;i++){
+                    int n=points.readUnsignedShort();
+                    if(strict)require(n>0,"Empty synthetic column");
+                    int previous=height;
+                    for(int j=0;j<n;j++){
+                        long p=points.readLong();
+                        long mapping=p&0xffffffffL;
+                        int span=(int)((p>>>32)&4095),y=(int)((p>>>44)&4095);
+                        require(mapping<mappings.size(),"Invalid mapping ID");
+                        require(span>0&&y+span<=height,"Invalid vertical run");
+                        if(strict)require(y+span==previous,"Synthetic gap or overlap");
+                        previous=y;
+                    }
+                    if(strict)require(previous==0,"Synthetic column does not reach minY");
+                }
+                require(points.read()==-1,"Extra column data");
+            }
+            return new Decoded(steps,List.copyOf(mappings));
+        }
+    }
+    private static byte[] block(DataInputStream in)throws IOException{
+        int n=in.readInt();require(n>0&&n<=32*1024*1024,"Invalid compressed length");
+        byte[] bytes=in.readNBytes(n);require(bytes.length==n,"Truncated XZ block");return bytes;
+    }
+    private static byte[] unpack(DhSupportBukkitPlugin plugin,byte[] bytes)throws Exception{
+        // Use the actual shaded XZ implementation shipped in the production candidate.
+        Class<?> xz=Class.forName("no.jckf.dhsupport.xz.XZInputStream",true,plugin.getClass().getClassLoader());
+        try(InputStream stream=(InputStream)xz.getConstructor(InputStream.class).newInstance(new ByteArrayInputStream(bytes))){
+            return stream.readAllBytes();
+        }
+    }
+    private static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
+        var futures=new ArrayList<CompletableFuture<ChunkGenerationState>>();
+        for(int x=0;x<4;x++)for(int z=0;z<4;z++)futures.add(world.getChunkGenerationStateAsync(sx*4+x,sz*4+z));
+        await(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)));
+        for(var f:futures)require(f.join()==expected,"Chunk status changed: "+f.join()+" expected "+expected);
+    }
+    private static void assertRegionAbsent(Path folder,int sx,int sz)throws IOException{
+        String file="r."+Math.floorDiv(sx*4,32)+"."+Math.floorDiv(sz*4,32)+".mca";
+        try(var paths=Files.walk(folder)){
+            require(paths.noneMatch(p->p.getFileName().toString().equals(file)&&p.getParent().getFileName().toString().equals("region")),"Unexpected region file "+file);
+        }
+    }
+    private static SectionPosition position(int x,int z){var p=new SectionPosition();p.setDetailLevel(6);p.setX(x);p.setZ(z);return p;}
+    private static boolean all(byte[] data,int value){for(byte b:data)if(Byte.toUnsignedInt(b)!=value)return false;return true;}
+    private static double ms(long start){return (System.nanoTime()-start)/1e6;}
+    private static <T>T await(CompletableFuture<T> f)throws Exception{return f.get(120,TimeUnit.SECONDS);}
+    private static void require(boolean ok,String message){if(!ok)throw new IllegalStateException(message);}
+}

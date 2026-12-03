@@ -1,0 +1,6 @@
+name: OscumaTurboSmoke
+version: 0.1.0
+main: oscuma.dhturbo.smoke.TurboSmokePlugin
+api-version: '26.3'
+folia-supported: true
+depend: [DHSupport]

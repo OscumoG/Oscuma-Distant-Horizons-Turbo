@@ -55,3 +55,7 @@ The standalone ABI/queue tests were run locally against the exact supplied DHS J
 - DHS: https://gitlab.com/distant-horizons-team/distant-horizons-server-plugin — supplied 0.15.0-SNAPSHOT, GPL v3 or later in source notices; see `LICENSE` and `docs/upstream-dhs-readme.md`.
 - Turbo: https://github.com/Pocky-l/dhturbo/tree/26.3 — supplied version 1.6.1, MIT, see `licenses/Turbo-MIT.txt`. The included subset is modified as described above; no proprietary Minecraft server code is redistributed.
 - Input archive SHA-256: Turbo `f8efd5d42efddad6edb187f4da0f87d5d5c0f46d381a19e2aca2c7989fa9b922`, DHSupport `c9f69b2e312bd340bdd99a862cad91bffd98c20f5fbe7ced7b04b0a7aa6897d4`. ZIPs contain no Git metadata, so exact upstream commit IDs are not inferred.
+
+## Actual Folia smoke test (CI)
+
+A separate test-only plugin and runner now verify two far-away detail-6 sections on a disposable Folia 26.3 server. The probe validates the actual encoded XZ packets, checks all 32 chunk generation states before/after sampling and verifies that the target region files remain absent. It subsequently generates one section intentionally and checks real-data replacement with a marker block; the untouched section is checked again after shutdown. The probe is not included in the release JAR. Timings are diagnostic, not an end-to-end DH client benchmark. Client protocol integration still needs a real DH client. See the `folia-smoke` job for the result.

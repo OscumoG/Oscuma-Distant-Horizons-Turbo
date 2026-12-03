@@ -127,3 +127,19 @@ tasks.register('testSectionQueue', JavaExec) {
     mainClass = 'oscuma.dhturbo.SectionWorkQueueTest'
 }
 tasks.register('testTurboCore') { dependsOn 'testHybridLod', 'testSectionQueue' }
+
+/* Test-only plugin: never bundled in the distribution JAR. */
+sourceSets {
+    smokeTest {
+        java.srcDir 'src/smokeTest/java'
+        resources.srcDir 'src/smokeTest/resources'
+        compileClasspath += sourceSets.main.output + configurations.compileClasspath
+        runtimeClasspath += output + compileClasspath
+    }
+}
+tasks.register('buildSmokePlugin', Jar) {
+    dependsOn tasks.named('smokeTestClasses')
+    archiveFileName.set('OscumaTurboSmoke.jar')
+    destinationDirectory.set(layout.buildDirectory.dir('smoke'))
+    from(sourceSets.smokeTest.output)
+}
