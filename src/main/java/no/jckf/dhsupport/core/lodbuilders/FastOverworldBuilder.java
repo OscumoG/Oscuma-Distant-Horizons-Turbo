@@ -192,9 +192,9 @@ public class FastOverworldBuilder extends LodBuilder
 
                         if (material.equals("minecraft:air") || material.equals("minecraft:void_air")) {
                             // Start by filling the top of the column with air, then jump down to the top layer.
-                            if (relativeY == firstY) {
+                            if (relativeY == firstY && relativeTopLayer < firstY) {
                                 point.setStartY(relativeTopLayer + 1);
-                                point.setHeight(height - relativeTopLayer);
+                                point.setHeight(height - point.getStartY());
 
                                 relativeY = point.getStartY();
                             } else {

@@ -142,3 +142,10 @@ tasks.register('buildSmokePlugin', Jar) {
     destinationDirectory.set(layout.buildDirectory.dir('smoke'))
     from(sourceSets.smokeTest.output)
 }
+
+tasks.register('testLegacyLodBounds', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.LegacyLodBoundsTest'
+}
+tasks.named('testTurboCore') { dependsOn 'testLegacyLodBounds' }
