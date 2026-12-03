@@ -119,10 +119,7 @@ final class VirtualLevel {
      * of growing inside its trunk (that left jungle trees without logs and crashed vanilla's cocoa decorator).
      */
     private final Long2IntMap placedTops = new Long2IntOpenHashMap();
-    /**
-     * Answers {@code getChunk}: structure pieces mark fences, stairs and walls there for post-processing. Its own
-     * blocks are never read; one chunk serves every position.
-     */
+    /** No actual or detached chunks are exposed; vegetation writes are held only in this bounded map. */
     private final int minX,minZ,size;
     private final RandomSource random;
     /** The level features and structure pieces are placed on. */
@@ -404,6 +401,19 @@ final class VirtualLevel {
         }
 
         // Chunks.
+
+        /** Paper's fast lookup must not ever consult the live chunk system. */
+        @Override
+        @Nullable
+        public ChunkAccess getChunkIfLoadedImmediately(int x,int z) {
+            return null;
+        }
+
+        /** CraftBukkit's world hook is deliberately unavailable in the virtual level. */
+        @Override
+        public ServerLevel getMinecraftWorld() {
+            throw unsupported("getMinecraftWorld");
+        }
 
         @Override
         public ChunkAccess getChunk(int x, int z, ChunkStatus requiredStatus, boolean nonnull) {
