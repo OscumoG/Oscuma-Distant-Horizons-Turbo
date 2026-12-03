@@ -103,6 +103,7 @@ final class VirtualLevel {
         }
     }
 
+    private static final StackWalker PLACEMENT_CALLER=StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
     private static final Map<String, Boolean> REPORTED = new ConcurrentHashMap<>();
 
     private final Terrain terrain;
@@ -450,7 +451,12 @@ final class VirtualLevel {
 
         @Override
         public ServerLevel getLevel() {
-            // Entities (a structure's mobs) need a real level. Pieces spawn them after placing their blocks.
+            // Paper's PlacementContext constructor only stores this optional Level in its
+            // WorldGenerationContext superclass. Null is the supported detached context value.
+            // This narrow exception also covers nested vanilla placed-feature selectors.
+            if (PLACEMENT_CALLER.getCallerClass()==net.minecraft.world.level.levelgen.placement.PlacementContext.class)
+                return null;
+            // All other callers, including entity creation and plugin hooks, fail closed.
             throw new NoEntities();
         }
 
