@@ -58,6 +58,7 @@ public final class VanillaSurface {
     private final ThreadLocal<Pass> passes = new ThreadLocal<>();
 
     public VanillaSurface(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, long seed) {
+        PaperMaterialAccess.verify();
         this.sampler = sampler;
         this.settings = generator.generatorSettings().value();
         this.rules = withoutVeins(settings.materialRule().value());
@@ -186,7 +187,7 @@ public final class VanillaSurface {
             this.biomeManager = new BiomeManager((qx, qy, qz) -> quarts.computeIfAbsent(BlockPos.asLong(qx, qy, qz),
                     key -> sampler.noiseBiome(qx, qy, qz)), zoomSeed);
             // The volume only says what the context may fill ahead of time; a column is answered one value at a time.
-            this.rulesContext = new MaterialRuleContext(system, sampler.randomState(),
+            this.rulesContext = PaperMaterialAccess.create(system, sampler.randomState(),
                     new DensityVolume(1, 1, 1, originX, sampler.minY(), originZ), sampler.samplers(),
                     pos -> exactBiomes ? biomeManager.getBiome(pos) : columnBiome, context, null);
             this.rule = rules.compile(rulesContext);
@@ -198,7 +199,7 @@ public final class VanillaSurface {
             int chunkZ = z & ~15;
             int localX = x & 15;
             int localZ = z & 15;
-            rulesContext.updateXZ(x, z,
+            PaperMaterialAccess.updateXZ(rulesContext, x, z,
                     heights.at(chunkX | Math.min(localX + 1, 15), z) - heights.at(chunkX | Math.max(localX - 1, 0), z),
                     heights.at(x, chunkZ | Math.min(localZ + 1, 15)) - heights.at(x, chunkZ | Math.max(localZ - 1, 0)));
         }
@@ -232,7 +233,7 @@ public final class VanillaSurface {
                         settings.defaultFluid());
             }
             if (topBiome.is(Biomes.ERODED_BADLANDS)) {
-                system.erodedBadlandsExtension(blockColumn, x, z, surface, heightAccessor);
+                PaperMaterialAccess.erodedBadlands(system, blockColumn, x, z, surface, heightAccessor);
             }
             startColumn(x, z);
             int stoneDepthAbove = 0;
@@ -249,7 +250,7 @@ public final class VanillaSurface {
                 } else {
                     stoneDepthAbove++;
                     // Without caves the rock reaches the bottom of the world.
-                    rulesContext.updateY(stoneDepthAbove, y - minY + 1, waterHeight, y);
+                    PaperMaterialAccess.updateY(rulesContext, stoneDepthAbove, y - minY + 1, waterHeight, y);
                     if (state == defaultBlock) {
                         BlockState replaced = rule.tryApply(x, y, z);
                         if (replaced != null) {
@@ -259,7 +260,7 @@ public final class VanillaSurface {
                 }
             }
             if (topBiome.is(Biomes.FROZEN_OCEAN) || topBiome.is(Biomes.DEEP_FROZEN_OCEAN)) {
-                system.frozenOceanExtension(rulesContext.getMinSurfaceLevel(), topBiome.value(), blockColumn,
+                PaperMaterialAccess.frozenOcean(system, rulesContext.getMinSurfaceLevel(), topBiome.value(), blockColumn,
                         new BlockPos.MutableBlockPos(), x, z, surface);
             }
             // The extensions may leave air on top.
@@ -316,7 +317,7 @@ public final class VanillaSurface {
                         }
                     }
                     stoneDepthAbove++;
-                    rulesContext.updateY(stoneDepthAbove, y - stoneBottom + 1, waterHeight, y);
+                    PaperMaterialAccess.updateY(rulesContext, stoneDepthAbove, y - stoneBottom + 1, waterHeight, y);
                     if (state == defaultBlock) {
                         BlockState replaced = rule.tryApply(x, y, z);
                         if (replaced != null) {

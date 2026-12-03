@@ -63,7 +63,7 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
     private void add(List<HybridLodBuilder.Layer> layers,String biome,BlockState state,int low,int high) {
         if(low>=high)return;
         var properties=new TreeMap<String,String>();
-        state.getValues().forEach((p,v)->properties.put(p.getName(),propertyName(p,v)));
+        state.getProperties().forEach(p->properties.put(p.getName(),propertyName(p,state.getValue(p))));
         var id=BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
         layers.add(mapping.apply(new HybridLodBuilder.Layer(biome,id,properties,low-minY,high-minY,
                 state.isAir()||state.liquid()?15:0,state.getLightEmission())));
