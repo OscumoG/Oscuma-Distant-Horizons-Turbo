@@ -21,6 +21,7 @@ public final class TurboVegetation {
     private final long seed;
     private final Mode mode;
     private final ThreadLocal<RealTrees> replay;
+    private static final java.util.Set<String> REPORTED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private final LongAdder replayTiles=new LongAdder(),fallbackTiles=new LongAdder(),approximateTiles=new LongAdder();
     public TurboVegetation(NoiseBasedChunkGenerator generator,RegistryAccess registries,DimensionType dimension,
                            SurfaceSampler sampler,VanillaSurface surface,long seed,Mode mode){
@@ -48,7 +49,7 @@ public final class TurboVegetation {
             if(trees.takeFailures()>0){fallbackTiles.increment();return null;}
             replayTiles.increment();return placed;
         }catch(CancellationException e){throw e;}
-        catch(RuntimeException|LinkageError e){fallbackTiles.increment();return null;}
+        catch(RuntimeException|LinkageError e){fallbackTiles.increment();String key=e.getClass().getName()+": "+e.getMessage();if(REPORTED.size()<10&&REPORTED.add(key))java.util.logging.Logger.getLogger("OscumaDH-Turbo").log(java.util.logging.Level.WARNING,"Vegetation replay tile failure: "+key,e);return null;}
     }
     public Decoration decorate(RealTrees.TileTrees placed,VanillaSurface.Column column,int ground,
                                int x,int z,int localX,int localZ,int width){
