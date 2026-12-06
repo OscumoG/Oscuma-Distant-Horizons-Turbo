@@ -617,6 +617,11 @@ public class DhSupport implements Configurable
         this.touchLod(worldId, x, z, null);
     }
 
+    public boolean isLodRefreshPending(UUID worldId,int sectionX,int sectionZ){
+        String key=LodModel.create().setWorldId(worldId).setX(sectionX).setZ(sectionZ).toString();
+        return this.touchedLods.containsKey(key)||this.updatingLods.contains(key);
+    }
+
     public void updateTouchedLods()
     {
         if (this.isPaused()) return;
@@ -633,18 +638,40 @@ public class DhSupport implements Configurable
             if(world==null){this.updatingLods.remove(key);continue;}
             scheduled++;
             int x=dirty.getX(),z=dirty.getZ();
-            boolean turboEnabled=world.getConfig().getBool(TurboSectionService.ENABLED,false)&&this.turbo!=null;
+            TurboSectionService service=this.turbo;
+            boolean turboEnabled=world.getConfig().getBool(TurboSectionService.ENABLED,false)&&service!=null;
             this.getLodRepository().lodExistsAsync(worldId,x,z).thenCompose(exists->{
                 // Turbo tiles are cached in RAM, not SQLite; a previously served section still needs a refresh.
-                if(!exists&&(!turboEnabled||!this.turbo.wasRecentlyBuilt(worldId,x,z))){
+                if(!exists&&(!turboEnabled||!service.wasRecentlyBuilt(worldId,x,z))){
                     return CompletableFuture.<LodModel>completedFuture(null);
                 }
+                if(this.getWorldInterface(worldId)!=world)return CompletableFuture.completedFuture(null);
+                SectionPosition position=new SectionPosition();
+                position.setDetailLevel(6);position.setX(x);position.setZ(z);
+                if(turboEnabled){
+                    // Do not delete existing DHS rows to force a rebuild. A partial/unavailable/outdated
+                    // source must never replace authoritative historical terrain or erase its only copy.
+                    if(this.turbo!=service)return CompletableFuture.completedFuture(null);
+                    return service.request(worldId,position).thenCompose(fresh->{
+                        if(this.turbo!=service||this.getWorldInterface(worldId)!=world||!service.isCurrent(fresh))
+                            return CompletableFuture.failedFuture(new java.util.concurrent.CancellationException("Turbo refresh changed"));
+                        if(!exists)return CompletableFuture.completedFuture(fresh);
+                        if(!fresh.isTurboFullyReal()){
+                            this.debug("Retaining historical LOD at "+world.getName()+" "+x+" "+z+": incomplete real sources");
+                            return CompletableFuture.completedFuture(null);
+                        }
+                        // SQLite REPLACE is atomic. A failed rebuild or failed save leaves the old row intact.
+                        return this.getLodRepository().saveLodAsync(worldId,x,z,fresh.getData(),fresh.getBeacons(),fresh.getVersion())
+                            .thenCompose(saved->saved==null
+                                ?CompletableFuture.failedFuture(new java.util.concurrent.RejectedExecutionException("Historical LOD save failed"))
+                                :CompletableFuture.completedFuture(fresh));
+                    });
+                }
+                // Preserve the original DHS behavior outside Turbo worlds.
                 var ready=exists?this.getLodRepository().deleteLodAsync(worldId,x,z):
                         CompletableFuture.completedFuture(true);
                 return ready.thenCompose(deleted->{
                     if(!deleted||this.getWorldInterface(worldId)!=world)return CompletableFuture.completedFuture(null);
-                    SectionPosition position=new SectionPosition();
-                    position.setDetailLevel(6);position.setX(x);position.setZ(z);
                     return this.getLod(worldId,position);
                 });
             }).whenComplete((fresh,error)->{
@@ -653,7 +680,7 @@ public class DhSupport implements Configurable
                     Throwable cause=error;
                     while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
                     // Queue saturation or a new block change is temporary; retry at the next normal refresh.
-                    if(turboEnabled&&this.getWorldInterface(worldId)==world&&this.turbo.wasRecentlyBuilt(worldId,x,z)
+                    if(turboEnabled&&this.turbo==service&&this.getWorldInterface(worldId)==world
                             &&(cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException)){
                         this.touchedLods.putIfAbsent(key,dirty);
                     }
@@ -671,7 +698,7 @@ public class DhSupport implements Configurable
         bukkit.forEachPlayerOnOwner(player->{
             // Revalidate immediately before sending: a block event or unload may have invalidated this value.
             if(this.getWorldInterface(fresh.getWorldId())!=world||this.touchedLods.containsKey(fresh.toString()))return;
-            if(turboEnabled&&!this.turbo.isCurrent(fresh))return;
+            if(turboEnabled&&!this.isCurrentTurboLod(fresh))return;
             Configuration config=this.getPlayerConfiguration(player.getUniqueId(),world.getId());
             if(config==null||!config.getBool(DhsConfig.REAL_TIME_UPDATES_ENABLED,false))return;
             int radius=config.getInt(DhsConfig.REAL_TIME_UPDATE_RADIUS,0);
@@ -691,6 +718,8 @@ public class DhSupport implements Configurable
                 this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(),part);
             }
             this.pluginMessageHandler.sendPluginMessage(player.getUniqueId(),update);
+            this.debug("TURBO_LIVE_UPDATE level="+world.getLevelKey()+" detail="+fresh.getDetailLevel()+
+                " x="+fresh.getX()+" z="+fresh.getZ()+" buffer="+buffer+" fullyReal="+fresh.isTurboFullyReal());
         });
     }
 

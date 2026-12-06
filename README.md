@@ -77,7 +77,7 @@ Fingerprinting is memoized until context reload. Plugins that mutate registries 
 
 Invalidation, status and close do not wait for disk I/O on a region thread. File deletion is deferred; it is not a durable invalidation journal. Correctness after restart comes from revalidating both the generator identity and current chunk states, not from assuming that a previous shutdown completed deletion. Corrupt, expired or mismatched cache entries are disposable.
 
-Existing DHS SQLite rows remain readable; Turbo synthetic/mixed results are not inserted into that authoritative database. No database migration or clearing is required for protocol 17. DH 3.4 accepts the existing V1/XZ payload, but deliberately changes legacy FEATURES/LIGHT/FULL steps to SURFACE internally to rebuild newer models. The official-codec test documents and checks that behavior without falsely labeling V1 data as V3.
+Existing DHS SQLite rows remain readable; Turbo synthetic/mixed results are not inserted into that authoritative database. Refreshes retain historical rows if any source is incomplete or a rebuild fails. Only a complete real snapshot can atomically replace an existing row; no destructive delete is used to force a Turbo rebuild. No database migration or clearing is required for protocol 17. DH 3.4 accepts the existing V1/XZ payload, but deliberately changes legacy FEATURES/LIGHT/FULL steps to SURFACE internally to rebuild newer models. The official-codec test documents and checks that behavior without falsely labeling V1 data as V3.
 
 ## Build and verification
 
@@ -97,6 +97,7 @@ The candidate is under `build/libs/26.3/`. The smoke probe under `build/smoke/` 
 - Original DH 3.4.0 JAR codecs: messages in both directions and all 4096 columns through its actual V1/XZ reader.
 - Folia terrain/real-replacement probes in three dimensions; focal native-tree and structure regressions.
 - Measured server tick overload, cached delivery, cold rejection and recovery.
+- Historical SQLite fixture retention through a mixed refresh, then replacement by fully real chunks.
 - Persistent cache reuse across actual server processes, followed by invalidation, changed settings and a same-pack content change.
 - A real unmodified Fabric/DH client under Xvfb/Mesa, correlating network responses with the same distant sections in the client's SQLite database in Overworld, Nether and End. Captures and logs are retained; a populated database alone does not establish visual fidelity of every model.
 

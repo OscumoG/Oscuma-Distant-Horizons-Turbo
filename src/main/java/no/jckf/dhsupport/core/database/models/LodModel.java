@@ -49,6 +49,9 @@ public class LodModel extends Model
     private boolean turboTransient;
     public LodModel setTurboTransient(boolean value){this.turboTransient=value;return this;}
     public boolean isTurboTransient(){return this.turboTransient;}
+    private boolean turboFullyReal;
+    public LodModel setTurboFullyReal(boolean value){this.turboFullyReal=value;return this;}
+    public boolean isTurboFullyReal(){return this.turboTransient&&this.turboFullyReal&&this.detailLevel==6;}
 
     public LodModel setDetailLevel(int detailLevel) { this.detailLevel=detailLevel; return this; }
     public int getDetailLevel() { return this.detailLevel; }

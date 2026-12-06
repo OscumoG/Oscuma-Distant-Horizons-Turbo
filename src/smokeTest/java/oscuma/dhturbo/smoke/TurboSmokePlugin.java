@@ -54,6 +54,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                         if(System.getProperty("oscuma.turbo.cache_phase")!=null)
                             TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));
                         else if(Boolean.getBoolean("oscuma.turbo.pressure"))TurboPressureSmoke.run(this,dh,world);
+                        else if(Boolean.getBoolean("oscuma.turbo.legacy"))runLegacyTest(world,id,dh,plugin,folder,minY,maxY);
                         else {
                             runTest(world,id,dh,plugin,folder,minY,maxY);
                             if(Boolean.getBoolean("oscuma.turbo.dimensions"))TurboDimensionSmoke.run(this,plugin,dh,nether,end);
@@ -199,6 +200,61 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
         assertRegionAbsent(folder,NX,NZ);
         getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true",realGenerationMs,realLodMs));
+    }
+
+    /** A failed/mixed refresh cannot erase historical rows, and a complete refresh atomically replaces one. */
+    private void runLegacyTest(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int minY,int maxY)throws Exception{
+        int height=maxY-minY;
+        state(world,SX,SZ,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,SX,SZ);
+        var old=await(dh.getLod(id,position(SX,SZ)));
+        require(await(dh.getLodRepository().saveLodAsync(id,SX,SZ,old.getData(),old.getBeacons(),LodModel.VERSION))!=null,
+            "Could not insert disposable historical fixture");
+        pinGenerated(world,SX*4,SZ*4);
+        var marker=new CompletableFuture<Void>();
+        getServer().getRegionScheduler().execute(this,world,SX*4,SZ*4,()->{
+            try{
+                world.getBlockAt(SX*64,maxY-5,SZ*64).setType(Material.DIAMOND_BLOCK,false);
+                dh.touchLod(id,SX*64,SZ*64,"legacy mixed marker");
+                marker.complete(null);
+            }catch(Throwable failure){marker.completeExceptionally(failure);}
+        });
+        await(marker);
+        var before=stableChunkStates(world,SX,SZ);
+        require(before.getFirst()==ChunkGenerationState.GENERATED&&before.stream().anyMatch(s->s==ChunkGenerationState.PARTIAL),
+            "Expected a mixed legacy fixture");
+        long sampled=dh.getTurboVegetationStats(id).approximateTiles();
+        drainRefresh(dh,id,SX,SZ);
+        var retained=await(dh.getLodRepository().loadLodAsync(id,SX,SZ));
+        require(retained!=null&&Arrays.equals(old.getData(),retained.getData()),"Mixed refresh erased/replaced historical row");
+        require(dh.getTurboVegetationStats(id).approximateTiles()>sampled,"Mixed refresh never built a candidate");
+        var after=stableChunkStates(world,SX,SZ);
+        for(int i=0;i<16;i++)require((before.get(i)==ChunkGenerationState.GENERATED)==(after.get(i)==ChunkGenerationState.GENERATED),
+            "Legacy refresh completed a partial chunk");
+        getLogger().info("SMOKE_LEGACY_RETAINED mixed=true unchanged_bytes=true");
+        for(int x=0;x<4;x++)for(int z=0;z<4;z++)if(x!=0||z!=0)pinGenerated(world,SX*4+x,SZ*4+z);
+        state(world,SX,SZ,ChunkGenerationState.GENERATED);
+        dh.touchLod(id,SX*64,SZ*64,"legacy complete replacement");
+        drainRefresh(dh,id,SX,SZ);
+        var refreshed=await(dh.getLodRepository().loadLodAsync(id,SX,SZ));
+        require(refreshed!=null&&!Arrays.equals(old.getData(),refreshed.getData()),"Complete legacy refresh did not replace old bytes");
+        var decoded=decode(plugin,refreshed,height,false);
+        require(all(decoded.steps(),GenerationStep.LIGHT.value),"Legacy refresh persisted non-real columns");
+        require(decoded.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Legacy refresh lost real marker");
+        getLogger().info("SMOKE_LEGACY_REPLACED fully_real=true marker=true");
+    }
+
+    private void drainRefresh(DhSupport dh,UUID id,int x,int z)throws Exception{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(90);
+        require(dh.isLodRefreshPending(id,x,z),"Expected a pending refresh");
+        while(dh.isLodRefreshPending(id,x,z)&&System.nanoTime()<deadline){
+            var tick=new CompletableFuture<Void>();
+            getServer().getGlobalRegionScheduler().execute(this,()->{
+                try{dh.updateTouchedLods();tick.complete(null);}
+                catch(Throwable failure){tick.completeExceptionally(failure);}
+            });
+            await(tick);Thread.sleep(100);
+        }
+        require(!dh.isLodRefreshPending(id,x,z),"Historical refresh did not drain");
     }
 
     private void testCoarse(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{

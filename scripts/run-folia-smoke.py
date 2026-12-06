@@ -20,6 +20,7 @@ p.add_argument("--vegetation", choices=["off","approximate","replay"],default="a
 p.add_argument("--structures",action="store_true")
 p.add_argument("--dimensions",action="store_true")
 p.add_argument("--pressure",action="store_true")
+p.add_argument("--legacy",action="store_true",help="Verify mixed historical-row retention and atomic complete replacement")
 p.add_argument("--cache",action="store_true",help="Verify restart reuse and same-pack content invalidation")
 p.add_argument("--server-cache",type=pathlib.Path,help="Reuse checksum-verified Paperclip vanilla downloads")
 p.add_argument("--port",type=int,default=25581)
@@ -56,7 +57,7 @@ config += "\ngenerate_new_chunks: false\ncheck_for_updates: false\n"
 def run(phase=None):
     log = work / ("smoke-"+phase+"-console.log" if phase else "smoke-console.log")
     flags = ["-Doscuma.turbo.smoke=true", "-Doscuma.turbo.dimensions="+str(a.dimensions).lower(),
-             "-Doscuma.turbo.pressure="+str(a.pressure).lower()]
+             "-Doscuma.turbo.pressure="+str(a.pressure).lower(), "-Doscuma.turbo.legacy="+str(a.legacy).lower()]
     if phase: flags.append("-Doscuma.turbo.cache_phase="+phase)
     proc = subprocess.Popen(["java", "-Xms1G", "-Xmx3G", *flags, "-jar", str(a.server.resolve()), "nogui"],
                             cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -214,7 +214,7 @@ public final class TurboSectionService implements AutoCloseable {
         boolean stillAbsent=checkSnapshotSources(context,key,snapshots);
         dh.getGenerationTracker().ping();
         // Synthetic/mixed output never enters the authoritative legacy SQLite database.
-        LodModel model=LodModel.create().setTurboTransient(true).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
+        LodModel model=LodModel.create().setTurboTransient(true).setTurboFullyReal(realMask==0xffff).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
                 .setTimestamp((int)(System.currentTimeMillis()/1000)).setData(data.toByteArray()).setBeacons(beacons.toByteArray());
         if(fullyAbsent&&stillAbsent&&cache!=null&&ticket!=null){
             cache.write(ticket,new TurboDiskCache.Entry(model.getVersion(),model.getTimestamp(),model.getData(),model.getBeacons()));
