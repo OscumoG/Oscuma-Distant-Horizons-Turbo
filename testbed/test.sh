@@ -153,7 +153,10 @@ check_server_errors()
     local check="$1" from="$2"
     local errors
 
-    errors="$(log_text "$SERVER_OUT" "$from" | grep -E "Exception|ERROR\]|Cannot invoke" | head -n 5)"
+    if ! errors="$(python3 -I "$TESTBED_DIR/server_log_probe.py" "$SERVER_OUT" "$from")"; then
+        fail "$check: server log could not be checked"
+        return 1
+    fi
 
     if [[ -n "$errors" ]]; then
         fail "$check: server logged errors" "$(echo "$errors" | head -n 1)"

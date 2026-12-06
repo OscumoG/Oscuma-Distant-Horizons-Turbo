@@ -680,11 +680,15 @@ public class DhSupport implements Configurable
                     Throwable cause=error;
                     while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
                     // Queue saturation or a new block change is temporary; retry at the next normal refresh.
-                    if(turboEnabled&&this.turbo==service&&this.getWorldInterface(worldId)==world
-                            &&(cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException)){
-                        this.touchedLods.putIfAbsent(key,dirty);
+                    if(cause instanceof java.util.concurrent.RejectedExecutionException
+                            ||cause instanceof java.util.concurrent.CancellationException){
+                        if(turboEnabled&&this.turbo==service&&this.getWorldInterface(worldId)==world){
+                            this.touchedLods.putIfAbsent(key,dirty);
+                        }
+                        this.debug("LOD refresh deferred: "+cause.getClass().getSimpleName());
+                    }else{
+                        this.getLogger().log(Level.SEVERE,"LOD refresh failed.",cause);
                     }
-                    this.debug("LOD refresh deferred: "+cause.getClass().getSimpleName());
                     return;
                 }
                 if(fresh!=null)this.pushUpdatedLod(world,fresh,turboEnabled);
