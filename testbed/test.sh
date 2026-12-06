@@ -389,7 +389,7 @@ trap 'exit 130' INT TERM
 echo "Starting server with world \"$LEVEL_NAME\" (expected level key: $LEVEL_KEY) and server key \"$SERVER_KEY\" (expected: $SERVER_KEY_EXPECTED)..."
 
 # setsid puts each side in its own process group, so cleanup can stop everything they started.
-setsid "$TESTBED_DIR/server.sh" < "$CONSOLE" > "$SERVER_OUT" 2>&1 &
+setsid bash "$TESTBED_DIR/server.sh" < "$CONSOLE" > "$SERVER_OUT" 2>&1 &
 SERVER_PID=$!
 
 # Hold the console pipe open for the whole run. Closing it would end the server's input.
@@ -406,7 +406,7 @@ echo "Starting client..."
 
 SERVER_MARK=$(line_count "$SERVER_OUT")
 
-setsid "$TESTBED_DIR/client.sh" > "$CLIENT_OUT" 2>&1 &
+setsid bash "$TESTBED_DIR/client.sh" > "$CLIENT_OUT" 2>&1 &
 CLIENT_PID=$!
 
 if ! wait_for "$SERVER_OUT" "$PLAYER_NAME.*joined the game" 300 "$SERVER_MARK"; then

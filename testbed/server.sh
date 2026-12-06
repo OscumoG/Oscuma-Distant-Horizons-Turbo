@@ -21,7 +21,7 @@ LEVEL_NAME="${LEVEL_NAME:-DH Test World}"
 
 if [[ -z "${PLUGIN_JAR:-}" ]]; then
     if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
-        (cd "$PROJECT_DIR" && ./gradlew --quiet build -x test)
+        (cd "$PROJECT_DIR" && bash gradlew --quiet build -x test)
     fi
 
     PLUGIN_JAR="$(ls -t "$PROJECT_DIR"/build/libs/"$MC_VERSION"/Oscuma-Distant-Horizons-Turbo-*.jar | head -n 1)"
