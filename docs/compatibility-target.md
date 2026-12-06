@@ -44,13 +44,96 @@ La lectura autorizada de archivos de OscumaObservatory no expone el JAR raíz de
 servidor. No se intentaron rutas fuera de su lista autorizada ni se modificaron
 las solicitudes para eludir la protección de Cloudflare.
 
-El código fuente exacto sí se puede consultar mediante GitHub. Compilar esa
-revisión permitiría validar código equivalente, pero no sustituiría una
-comparación del hash con el binario instalado. La prueba contra el JAR oficial
-de Canvas **1045** permanece sin ejecutar mientras ese artefacto no esté
-disponible por una vía autorizada.
+El código fuente exacto sí está disponible mediante GitHub y se compiló con
+éxito como se detalla abajo. Esta reconstrucción permite probar la misma revisión
+de Canvas, pero no sustituye una comparación del hash con el binario instalado.
+La prueba contra el JAR oficial de Canvas **1045** permanece sin ejecutar
+mientras ese artefacto no esté disponible por una vía autorizada.
 
-## Runtime que sí se ha ejecutado
+## Reconstrucción de la revisión de Canvas
+
+Se clonó el repositorio oficial y se seleccionó el commit completo
+`8f1bc5c1636ddb048b36061ff4a83759256bd1e2` en modo detached. Su árbol Git es
+`fb7bcf554dbb1540699f7c5f5597f4e364108066`; `git status --short` quedó vacío
+después del build. El checkout de Paper también coincide con el `paperRef`
+declarado arriba. No se modificó código fuente upstream.
+
+El [README de esa revisión](https://github.com/CraftCanvasMC/Canvas/blob/8f1bc5c1636ddb048b36061ff4a83759256bd1e2/README.md)
+describe la compilación con Java 25. Se ejecutaron dos invocaciones separadas,
+primero para generar y parchear los proyectos y después para crear Paperclip:
+
+```sh
+git clone --filter=blob:none --no-checkout https://github.com/CraftCanvasMC/Canvas.git Canvas-target
+cd Canvas-target
+git checkout --detach 8f1bc5c1636ddb048b36061ff4a83759256bd1e2
+git config user.name 'Oscuma Local Build'
+git config user.email 'local-build@invalid'
+unset BUILD_NUMBER
+./gradlew --no-daemon --max-workers=2 --no-parallel applyAllPatches
+./gradlew --no-daemon --max-workers=2 --no-parallel createPaperclipJar
+```
+
+El entorno usó **Temurin 25.0.5.1+2**, el wrapper **Gradle 9.8.0** y
+**Weaver 2.5.2** fijados por el proyecto. En la ejecución local se desactivó la
+caché de configuración y se usaron un directorio Gradle aislado y un init script
+externo para limitar heap a 2 GiB en Gradle, decompilación y compilación; los JVM
+se limitaron a dos procesadores. El proxy permitido se tomó del entorno de cada
+ejecución. Estos ajustes de recursos no editaron el repositorio de Canvas.
+
+Ambas etapas finalizaron con `BUILD SUCCESSFUL`. La última ejecución de patches
+tardó 3 min 28 s y la compilación y empaquetado tardaron 2 min 42 s; las descargas
+y preparación previas no están incluidas en esos tiempos.
+
+| Artefacto reconstruido | Tamaño en bytes | SHA-256 |
+| --- | ---: | --- |
+| `canvas-paperclip-26.3.local-SNAPSHOT.jar` | 56.529.315 | `785000ff6a100dc330dbcc36996d619d48d19c97871b360777af33ddd825f77f` |
+| `canvas-server-26.3.local-SNAPSHOT.jar` | 32.090.293 | `23bc496d63ce1ed13ff24b6035f78dc5c9230210788ee54c168236fabb8b8a05` |
+
+El manifiesto del servidor contiene `Implementation-Version: 26.3-DEV-8f1bc5c`,
+`Specification-Version: 26.3.local-SNAPSHOT`, `Git-Commit: 8f1bc5c` y
+`Build-Number` vacío. No se asignó el número de build **1045** a esta
+reconstrucción. Sin el artefacto oficial no se puede verificar igualdad de bytes,
+metadatos de build ni todas las dependencias con el JAR instalado.
+
+## Pruebas ejecutadas en la reconstrucción de Canvas
+
+Se ejecutó el Paperclip anterior en servidores desechables ligados a loopback,
+con Java 25, heap máximo de 3 GiB y cuatro procesadores visibles al JVM. El
+servidor inició como `26.3-DEV-8f1bc5c (MC: 26.3)`, con el scheduler `AFFINITY`
+predeterminado de Canvas. El SHA-256 del JAR parcheado que realmente se ejecutó
+coincidió con `canvas-server-26.3.local-SNAPSHOT.jar` de la tabla anterior.
+
+Los archivos de entrada se copiaron antes de iniciar para mantener el mismo
+candidato durante las cuatro instancias de JVM:
+
+| Entrada | SHA-256 |
+| --- | --- |
+| Plugin `0.2.0-rc.1` | `4d54d343a063ddae5ecaea3aac3e18ec48463c69e4f6e1143fd337cdc898d128` |
+| Probe `OscumaTurboSmoke.jar` | `ad842065cc3b553253d74df4c91ab1c4cbf1eaa5f24829e108c2ac306e6044f9` |
+| Configuración base antes de seleccionar cada modo | `68cc5b919092fa9d22b011defa1013bd05a9b11e782a1710794d0e779c62a3be` |
+
+Se usó `scripts/run-folia-smoke.py`, cuyo argumento `--server` permite usar el
+JAR de Canvas. Los tres modos finalizaron satisfactoriamente y todos los
+procesos de servidor terminaron con código **0**:
+
+| Modo | Resultado observado |
+| --- | --- |
+| `--vegetation replay --structures --dimensions` | Diez secciones con replay, cero fallback, 9.891 columnas de árboles y 3.430 de plantas; aldea y ruina cálida repetibles, cero fallos de estructuras. Cuatro secciones del Nether y tres del End; las comprobaciones de bastión, fortaleza y ciudad del End pasaron. Se observaron 7.466 columnas con cavernas, 1.359 runs de lava, 4.096 columnas flotantes y 8.192 columnas de vacío. Skylight correcto para cada dimensión; dos sustituciones por chunks reales y ensamblado determinista. |
+| `--pressure` | MSPT medido de **58,29 ms**; pausa, acierto de caché durante la pausa, rechazo de solicitud fría y recuperación verificados con el scheduler de Canvas. |
+| `--cache` | Primera JVM: una entrada persistida de 13.397 bytes. Segunda JVM: acierto en disco, bytes idénticos, ausencia de nuevo muestreo, invalidación y diferenciación por configuración verificadas. |
+
+Los probes verificaron ausencia de generación y de persistencia de los LOD
+sintéticos en SQLite antes de la generación real deliberada. El script también
+comprobó la ausencia de las regiones reservadas como inexploradas después del
+apagado; el modo de caché emitió `SMOKE_CACHE_TWO_PROCESSES_PASS`.
+
+Estas pruebas corresponden al candidato y los hashes indicados, con la semilla
+de prueba `9172317` y configuración controlada. Acreditan compatibilidad con
+una reconstrucción de la revisión de Canvas observada, sin desplegar cambios
+en OscumaCraft ni replicar todos sus plugins, configuraciones o paquetes de
+datos.
+
+## Runtime Folia que sí se ha ejecutado
 
 El runtime disponible y verificado es **Folia 26.3, build 30**, revisión
 `4e39ccd`, obtenido del [servicio oficial de PaperMC](https://fill.papermc.io/v3/projects/folia/versions/26.3/builds).
@@ -70,8 +153,8 @@ cálida y otros cinco tipos, con cero fallos de replay; confirmó ensamblado
 repetible, sustitución por chunks reales y ausencia de archivos de región en la
 zona que debía permanecer inexplorada.
 
-Las pruebas posteriores de esta rama añaden fixtures directas, perfiles del
-Nether/End y control de MSPT. Sus resultados deben registrarse con el commit y
-runtime que realmente se ejecutaron. Un resultado satisfactorio en Folia 30
-acredita ese runtime; no se debe presentar como una prueba ejecutada en Canvas
-1045 ni como validación de todos los plugins o paquetes de datos de OscumaCraft.
+Las pruebas más recientes de perfiles del Nether/End, MSPT y caché persistente
+en la reconstrucción de Canvas se registran arriba con sus artefactos exactos.
+Un resultado satisfactorio en Folia 30 acredita ese runtime; tampoco se debe
+presentar como una prueba ejecutada en el binario oficial de Canvas 1045 ni como
+validación de todos los plugins o paquetes de datos de OscumaCraft.

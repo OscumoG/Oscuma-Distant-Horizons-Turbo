@@ -655,7 +655,8 @@ public class DhSupport implements Configurable
             long dx=Math.abs((long)Coordinates.sectionToChunk(fresh.getX())-Coordinates.blockToChunk(location.getBlockX()));
             long dz=Math.abs((long)Coordinates.sectionToChunk(fresh.getZ())-Coordinates.blockToChunk(location.getBlockZ()));
             if(dx>radius||dz>radius)return;
-            int buffer=config.increment("buffer-id");
+            config.increment("buffer-id"); // Per-world sent-LOD metric only.
+            int buffer=this.pluginMessageHandler.nextBufferId();
             var update=new FullDataPartialUpdateMessage();
             update.setLevelKey(world.getLevelKey());update.setBufferId(buffer);update.setBeacons(fresh.getBeacons());
             byte[] data=fresh.getData();

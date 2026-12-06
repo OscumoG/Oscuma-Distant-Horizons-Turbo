@@ -72,6 +72,28 @@ class ClientProbeTest(unittest.TestCase):
         result = self.inspect(request(123) + response(123) + "Unexpected error while fetching full data source\n")
         self.assertEqual(1, len(result["codec_errors"]))
 
+    def test_coarse_response_requires_the_corresponding_coarse_database_row(self):
+        # A leaf row at the same numeric coordinates is not evidence for a coarse response.
+        result = self.inspect(request(123, detail=7) + response(123))
+        self.assertEqual([7], result["received_detail_levels"])
+        self.assertEqual([], result["validated_detail_levels"])
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("UPDATE FullData SET DetailLevel=1")
+        result = self.inspect(request(123, detail=7) + response(123))
+        self.assertEqual([7], result["validated_detail_levels"])
+        self.assertEqual([dict(detail=7, x=3, z=4)], result["matching_sections"])
+
+    def test_coarse_footprint_must_not_overlap_near_vanilla_chunks(self):
+        with sqlite3.connect(self.database) as connection:
+            connection.execute("UPDATE FullData SET DetailLevel=2, PosX=0, PosZ=0")
+        result = self.inspect(request(123, detail=8, x=0, z=0) + response(123))
+        self.assertEqual(1, result["matching_client_rows"])
+        self.assertEqual(0, result["far_rows"])
+        self.assertEqual([], result["validated_detail_levels"])
+        self.assertEqual(129, probe.distance_from_section(7, -2, 0, 0, 0))
+        self.assertEqual(1, probe.distance_from_section(7, -1, 0, 0, 0))
+        self.assertEqual(128, probe.distance_from_section(7, 9, 0, 16, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

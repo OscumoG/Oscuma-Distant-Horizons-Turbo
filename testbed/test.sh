@@ -88,6 +88,7 @@ fail()
 abort()
 {
     fail "$@"
+    if [[ -n "$CLIENT_PID" && "${CAPTURE_CLIENT:-0}" == "1" ]]; then capture_client "failure"; fi
     exit 1
 }
 
@@ -125,6 +126,12 @@ wait_for()
 
         if [[ -n "$CLIENT_PID" ]] && ! kill -0 "$CLIENT_PID" 2>/dev/null; then
             abort "Client exited unexpectedly" "See $CLIENT_OUT"
+        fi
+        # Minecraft 26.3 can leave a modal error window open after both GPU backends fail.
+        # The process then stays alive, but waiting for a login cannot make progress.
+        if [[ -n "$CLIENT_PID" ]] && grep -aq 'BackendCreationException:.*OpenGL' "$CLIENT_OUT" \
+            && grep -aq 'BackendCreationException: Vulkan is not supported' "$CLIENT_OUT"; then
+            abort "Client could not create an OpenGL or Vulkan window" "See the backend errors in $CLIENT_OUT"
         fi
 
         sleep 1
@@ -272,7 +279,7 @@ pauseOnLostFocus:false
 skipMultiplayerWarning:true
 joinedFirstServer:true
 renderDistance:2
-simulationDistance:2
+simulationDistance:5
 maxFps:15
 enableVsync:false
 graphicsMode:0
@@ -379,6 +386,11 @@ stop_all()
 rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR"
 mkfifo "$CONSOLE"
+
+if [[ "${GRAPHICS_PROBE:-0}" == "1" ]]; then
+    timeout 30s python3 -I "$TESTBED_DIR/graphics_probe.py" --mc-main-dir "$MC_MAIN_DIR" \
+        --output "$RUN_DIR/graphics.json" || abort "Original SDL3 graphics preflight failed" "See $RUN_DIR/graphics.json"
+fi
 
 create_biome_datapack || abort "Unable to prepare custom-biome datapack"
 if [[ "$TURBO_TEST" == "1" ]]; then prepare_turbo_client; fi

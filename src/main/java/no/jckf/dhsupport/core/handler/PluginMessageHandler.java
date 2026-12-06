@@ -31,6 +31,7 @@ import javax.annotation.Nullable;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public class PluginMessageHandler
 {
@@ -45,6 +46,10 @@ public class PluginMessageHandler
     public final short protocolVersion = 17;
 
     private EventBus<PluginMessage> eventBus;
+
+    // DH shares its payload receiver across dimensions and configuration updates. A per-world
+    // Configuration counter can be reset while earlier payloads are still being transferred.
+    private final AtomicInteger nextBufferId = new AtomicInteger();
 
     // Players whose DH connection has been closed. Their messages are ignored until they reconnect.
     protected Set<UUID> closedConnections = ConcurrentHashMap.newKeySet();
@@ -83,6 +88,12 @@ public class PluginMessageHandler
     public void onPlayerDisconnect(UUID playerId)
     {
         this.closedConnections.remove(playerId);
+    }
+
+    /** Allocate a wire payload ID shared by downloads and real-time updates. */
+    public int nextBufferId()
+    {
+        return this.nextBufferId.getAndIncrement();
     }
 
     @Nullable

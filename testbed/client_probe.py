@@ -14,6 +14,15 @@ def coordinates(packed):
     return packed & 0xFF, x - (0x10000000 if x & 0x8000000 else 0), z - (0x10000000 if z & 0x8000000 else 0)
 
 
+def distance_from_section(detail, x, z, center_x, center_z):
+    """Nearest horizontal distance from the camera to the entire section footprint."""
+    span = 1 << detail
+    px, pz = center_x * 64, center_z * 64
+    dx = max(x * span - px, px - ((x + 1) * span - 1), 0)
+    dz = max(z * span - pz, pz - ((z + 1) * span - 1), 0)
+    return max(dx, dz)
+
+
 def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center_z):
     requests = {}
     received = set()
@@ -21,6 +30,7 @@ def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center
     child_retries = set()
     report = dict(requests=0, responses=0, split_rejections=0, split_child_requests=0,
                   matching_client_rows=0, far_rows=0, biome_matches=0, wrong_biome_matches=0,
+                  received_detail_levels=[], validated_detail_levels=[], matching_sections=[],
                   database_errors=[], codec_errors=[])
     text = log_path.read_text(errors="replace") if log_path.exists() else ""
     for line_no, line in enumerate(text.splitlines(), 1):
@@ -63,6 +73,8 @@ def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center
 
     report["split_rejections"] = len(splits)
     report["split_child_requests"] = len(child_retries)
+    report["received_detail_levels"] = sorted({position[0] for position in received})
+    validated_details = set()
     expected_biome = biome.encode()
     wrong_biome = b"minecraft:custom"
     for database in client_dir.rglob("DistantHorizons.sqlite"):
@@ -71,17 +83,17 @@ def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center
         try:
             with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=3) as connection:
                 for detail, x, z in received:
-                    if detail != 6:
+                    if detail not in (6, 7, 8):
                         continue
                     row = connection.execute(
-                        "SELECT CompressionMode, Mapping FROM FullData WHERE DetailLevel = 0 AND PosX = ? AND PosZ = ?",
-                        (x, z),
+                        "SELECT CompressionMode, Mapping FROM FullData WHERE DetailLevel = ? AND PosX = ? AND PosZ = ?",
+                        (detail - 6, x, z),
                     ).fetchone()
                     if not row:
                         continue
                     report["matching_client_rows"] += 1
-                    # With view-distance=2 and a stationary camera, these are outside vanilla chunks.
-                    if max(abs(x - center_x), abs(z - center_z)) < 2:
+                    # Even the closest point of a coarse section must be outside vanilla chunks.
+                    if distance_from_section(detail, x, z, center_x, center_z) < 128:
                         continue
                     report["far_rows"] += 1
                     compression, mapping = row
@@ -93,8 +105,12 @@ def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center
                         raise ValueError(f"Expected test client LZMA2 (3), found compression {compression}")
                     report["biome_matches"] += raw.count(expected_biome)
                     report["wrong_biome_matches"] += raw.count(wrong_biome)
+                    if expected_biome in raw and wrong_biome not in raw:
+                        validated_details.add(detail)
+                        report["matching_sections"].append(dict(detail=detail, x=x, z=z))
         except (sqlite3.Error, lzma.LZMAError, ValueError) as error:
             report["database_errors"].append(f"{database.name}: {error}")
+    report["validated_detail_levels"] = sorted(validated_details)
     return report
 
 

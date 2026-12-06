@@ -164,7 +164,8 @@ public class LodHandler
                     boolean sendData = requestMessage.getTimestamp() == null || (requestMessage.getTimestamp() / 1000) < lodModel.getTimestamp();
 
                     if (sendData) {
-                        int myBufferId = playerConfig.increment("buffer-id");
+                        playerConfig.increment("buffer-id"); // Per-world sent-LOD metric only.
+                        int myBufferId = this.pluginMessageHandler.nextBufferId();
 
                         responseMessage.setBufferId(myBufferId);
                         responseMessage.setBeacons(lodModel.getBeacons());

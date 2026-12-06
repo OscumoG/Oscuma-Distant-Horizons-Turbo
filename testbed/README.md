@@ -56,15 +56,18 @@ The run directory is deleted after a passing run, and kept after a failure for i
 ```sh
 TURBO_TEST=1 KEEP_RUN=1 SERVER_JAR=/absolute/path/to/folia.jar \
     PLUGIN_JAR=/absolute/path/to/Oscuma-Distant-Horizons-Turbo-0.2.0-rc.1.jar \
-    testbed/test.sh
+    bash testbed/test.sh
 # On a Linux CI host with Xvfb and Mesa OpenGL:
-LIBGL_ALWAYS_SOFTWARE=1 TURBO_TEST=1 KEEP_RUN=1 \
-    SERVER_JAR=/absolute/path/to/folia.jar xvfb-run -a testbed/test.sh
+LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEO_DRIVER=x11 SDL_VIDEO_FORCE_EGL=1 \
+    GRAPHICS_PROBE=1 TURBO_TEST=1 KEEP_RUN=1 SERVER_JAR=/absolute/path/to/folia.jar \
+    xvfb-run -a bash testbed/test.sh
 ```
+
+Minecraft 26.3 uses SDL3/RenderPearl. On the CI Xvfb display its GLX path rejected the requested sRGB visual, so CI selects SDL3's documented [`SDL_VIDEO_FORCE_EGL`](https://wiki.libsdl.org/SDL3/SDL_HINT_VIDEO_FORCE_EGL) route. `GRAPHICS_PROBE=1` loads the original SDL3 native library from the launcher cache, creates the same OpenGL 3.3 core/sRGB context, and checks the `glGetError` function identity that RenderPearl requires. It saves the actual renderer, OpenGL version and result in `graphics.json`; failure stops the run before starting Minecraft. The probe does not change the Minecraft or DH JARs.
 
 This separate scenario uses `testbed/run/test-turbo`, enables Turbo, disables new Minecraft chunk generation for LOD requests, and keeps the MSPT guard active. The CPU admission threshold is disabled for reproducible shared CI scheduling; this run is not a CPU-pressure test. The server binds only to `127.0.0.1`, uses view distance 2 and at most 3 GB heap. The original client uses a small window, view distance 2 and a 32-chunk DH radius. `versions.env` also pins the Folia 26.3 build 30 artifact and hash for CI.
 
-Turbo synthetic tiles stay in server memory, so checking only the server SQLite database would miss them. `client_probe.py` correlates the real client's outgoing request tracker and packed section position with its incoming nonempty response, then requires that same distant section to exist in the **client's** `FullData` table. It decompresses that row's biome mapping and verifies the custom biome key in the overworld. The isolated test config selects XZ for the client database so this inspection needs only Python's standard library.
+Turbo synthetic tiles stay in server memory, so checking only the server SQLite database would miss them. `client_probe.py` correlates the real client's outgoing request tracker and packed section position with its incoming nonempty response, then requires that same distant section to exist in the **client's** `FullData` table. It matches details 6–8 to database details 0–2 and reports the received and validated detail levels separately. The nearest edge of the entire section must be at least 128 blocks from the stationary camera, including coarse sections. It decompresses that row's biome mapping and verifies the custom biome key in the overworld. The isolated test config selects XZ for the client database so this inspection needs only Python's standard library.
 
 The scenario repeats network-response and persisted-row checks in the Nether and End, checks level keys and codec errors, and reports larger-section rejection followed by child requests if the original client actually exercises that path. Unobserved splitting is explicitly reported as unobserved. A populated client database proves received data was decoded and persisted; visual correctness of every rendered block/model still requires inspecting the running client or captured images. Set `CAPTURE_CLIENT=1` to save an unaltered screenshot from the X display for each dimension using ImageMagick's `import`; unavailable screenshot support is reported separately from the network checks. Logs, per-dimension JSON reports and captures are kept with `KEEP_RUN=1`.
 
