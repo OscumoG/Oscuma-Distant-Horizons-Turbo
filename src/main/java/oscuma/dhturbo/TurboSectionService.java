@@ -133,6 +133,7 @@ public final class TurboSectionService implements AutoCloseable {
     public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
     public void observePressure(long now,double cpu,double delay,double mspt,int sampledPlayers){loadGate.observe(now,cpu,delay,mspt,sampledPlayers);}
     public TurboLoadGate.Status loadStatus(){return loadGate.status();}
+    public SectionWorkQueue.RejectionStats rejectionStats(){return queue.rejectionStats();}
     public TurboDiskCache.Stats diskStats(){
         TurboDiskCache cache=disk;
         return cache==null?new TurboDiskCache.Stats(0,0,0,0,0,0,0):cache.stats();
@@ -167,12 +168,12 @@ public final class TurboSectionService implements AutoCloseable {
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)states.add(context.world().getChunkGenerationStateAsync(cx0+x,cz0+z));
         await(CompletableFuture.allOf(states.toArray(CompletableFuture[]::new)));
         int realMask=0;
-        for(int i=0;i<states.size();i++){
-            var state=states.get(i).join();
-            TurboChunkPolicy.requireSupported(state);
-            if(state==ChunkGenerationState.GENERATED)realMask|=1<<i;
-        }
+        for(int i=0;i<states.size();i++)
+            if(states.get(i).join()==ChunkGenerationState.GENERATED)realMask|=1<<i;
+        // Classify the leaf before refusing it so a concurrent full load can invalidate
+        // in-flight protection as well as the bounded rejection cache.
         queue.recordSources(key,realMask);
+        for(var state:states)TurboChunkPolicy.requireSupported(state.join());
         boolean fullyAbsent=states.stream().allMatch(state->TurboChunkPolicy.diskEligible(state.join()));
         TurboDiskCache cache=null;TurboDiskCache.Ticket ticket=null;
         if(fullyAbsent&&context.fingerprint()!=null&&!context.cacheFailed().get()){

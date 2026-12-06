@@ -28,6 +28,7 @@ import no.jckf.dhsupport.core.message.plugin.FullDataSourceRequestMessage;
 import no.jckf.dhsupport.core.message.plugin.FullDataSourceResponseMessage;
 import no.jckf.dhsupport.core.world.WorldInterface;
 import oscuma.dhturbo.TurboSectionService;
+import oscuma.dhturbo.ProtectedChunkException;
 
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -46,6 +47,21 @@ public class LodHandler
     {
         this.dhSupport = dhSupport;
         this.pluginMessageHandler = pluginMessageHandler;
+    }
+
+    /** Classify expected refusals explicitly; never swallow unrelated failures. */
+    static int failureType(Throwable error) {
+        Throwable cause=ProtectedChunkException.unwrap(error);
+        if(cause instanceof TurboSectionService.SplitRequired)return ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING;
+        if(cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException)
+            return ExceptionMessage.TYPE_RATE_LIMITED;
+        return ExceptionMessage.TYPE_REQUEST_REJECTED;
+    }
+
+    static boolean expectedFailure(Throwable error) {
+        Throwable cause=ProtectedChunkException.unwrap(error);
+        return cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired
+            ||cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException;
     }
 
     public void register()
@@ -208,17 +224,15 @@ public class LodHandler
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), responseMessage);
                 })
                 .exceptionally((exception) -> {
-                    Throwable cause=exception;
-                    while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
-                    boolean retryable=cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException;
-                    boolean split=cause instanceof TurboSectionService.SplitRequired;
-                    if(!retryable&&!split)cause.printStackTrace();
+                    Throwable cause=ProtectedChunkException.unwrap(exception);
+                    int type=failureType(cause);
+                    if(!expectedFailure(cause))cause.printStackTrace();
 
                     ExceptionMessage exceptionMessage = new ExceptionMessage();
                     exceptionMessage.isResponseTo(requestMessage);
-                    exceptionMessage.setTypeId(split?ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING:
-                        retryable?ExceptionMessage.TYPE_RATE_LIMITED:ExceptionMessage.TYPE_REQUEST_REJECTED);
-                    exceptionMessage.setMessage(split?cause.getMessage():retryable?"Turbo temporarily busy; retry later":"Internal error");
+                    exceptionMessage.setTypeId(type);
+                    exceptionMessage.setMessage(cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired
+                        ?cause.getMessage():type==ExceptionMessage.TYPE_RATE_LIMITED?"Turbo temporarily busy; retry later":"Internal error");
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
 
                     return null;

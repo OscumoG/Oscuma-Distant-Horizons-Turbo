@@ -6,6 +6,7 @@ import java.util.concurrent.*;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.function.Predicate;
+import java.util.function.LongSupplier;
 
 /** Bounded deduplication and disposable cache; no blocking or callbacks while holding the monitor. */
 public final class SectionWorkQueue<K,V> implements AutoCloseable {
@@ -23,6 +24,14 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
     private static final int RECENT_LIMIT = 16384;
     private static final long RECENT_TTL = Duration.ofHours(1).toNanos();
     private final LinkedHashMap<K,Recent> recent=new LinkedHashMap<>(16,.75f,true);
+    // Cache only this typed, expected refusal. Never cache IO failures, pressure, or cancellations.
+    private record Blocked(ProtectedChunkException reason,long time) {}
+    public record RejectionStats(long protectedSections,long backoffHits,int cachedRejections) {}
+    private final LinkedHashMap<K,Blocked> blocked=new LinkedHashMap<>(16,.75f,true);
+    private final int maxBlocked;
+    private final long blockedTtl;
+    private final LongSupplier blockedClock;
+    private long protectedSections,backoffHits;
     private final ThreadPoolExecutor executor;
     private final int maxPending,maxEntries;
     private final long maxBytes,ttlNanos;
@@ -31,8 +40,15 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
     private boolean closed;
 
     public SectionWorkQueue(int workers,int maxPending,int maxEntries,long maxBytes,Duration ttl,ToLongFunction<V> weigh) {
-        if(workers<1||maxPending<workers||maxEntries<1||maxBytes<1||ttl.isZero()||ttl.isNegative())throw new IllegalArgumentException();
+        this(workers,maxPending,maxEntries,maxBytes,ttl,weigh,8192,Duration.ofSeconds(30),System::nanoTime);
+    }
+
+    SectionWorkQueue(int workers,int maxPending,int maxEntries,long maxBytes,Duration ttl,ToLongFunction<V> weigh,
+                     int maxBlocked,Duration blockedTtl,LongSupplier blockedClock) {
+        if(workers<1||maxPending<workers||maxEntries<1||maxBytes<1||ttl.isZero()||ttl.isNegative()
+                ||maxBlocked<1||blockedTtl.isZero()||blockedTtl.isNegative())throw new IllegalArgumentException();
         this.maxPending=maxPending;this.maxEntries=maxEntries;this.maxBytes=maxBytes;this.ttlNanos=ttl.toNanos();this.weigh=Objects.requireNonNull(weigh);
+        this.maxBlocked=maxBlocked;this.blockedTtl=blockedTtl.toNanos();this.blockedClock=Objects.requireNonNull(blockedClock);
         executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(maxPending),r->{
             Thread t=new Thread(r,"OscumaDH-Turbo");t.setDaemon(true);return t;
         });
@@ -43,6 +59,14 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
             if(closed)return CompletableFuture.failedFuture(new RejectedExecutionException("Closed"));
             Cached<V> hit=cache.get(key);
             if(hit!=null){if(System.nanoTime()-hit.time()<ttlNanos){remember(key,hit.sourceMask());return CompletableFuture.completedFuture(hit.value());}remove(key);}
+            Blocked refused=blocked.get(key);
+            if(refused!=null){
+                if(blockedClock.getAsLong()-refused.time()<blockedTtl){
+                    backoffHits++;
+                    return CompletableFuture.failedFuture(refused.reason());
+                }
+                blocked.remove(key);
+            }
             entry=pending.get(key);
             if(entry!=null)return entry.result.copy();
             if(pending.size()>=maxPending)return CompletableFuture.failedFuture(new RejectedExecutionException("Turbo busy"));
@@ -62,7 +86,13 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
             if(pending.get(key)!=e)return;
             pending.remove(key);
             if(closed||e.dirty)error=new CancellationException("Section changed or unloaded");
+            if(error instanceof ProtectedChunkException refusal){
+                protectedSections++;
+                blocked.put(key,new Blocked(refusal,blockedClock.getAsLong()));
+                while(blocked.size()>maxBlocked)blocked.remove(blocked.keySet().iterator().next());
+            }
             if(error==null){
+                blocked.remove(key);
                 try {
                     long w=weigh.applyAsLong(value);
                     if(w<0)throw new IllegalArgumentException("Negative cache weight");
@@ -77,6 +107,12 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
         }
         if(error==null)e.result.complete(value);else e.result.completeExceptionally(error);
     }
+    public synchronized RejectionStats rejectionStats(){
+        long now=blockedClock.getAsLong();
+        blocked.entrySet().removeIf(e->now-e.getValue().time()>=blockedTtl);
+        return new RejectionStats(protectedSections,backoffHits,blocked.size());
+    }
+
     private void remember(K key,int sourceMask){
         recent.put(key,new Recent(System.nanoTime(),sourceMask));
         while(recent.size()>RECENT_LIMIT)recent.remove(recent.keySet().iterator().next());
@@ -106,6 +142,7 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
     public synchronized boolean invalidatePrediction(K key,int bit){
         if(closed)return false;
         if(bit<=0||bit>0x8000||Integer.bitCount(bit)!=1)throw new IllegalArgumentException("Invalid source bit");
+        blocked.remove(key);
         Entry<V> entry=pending.get(key);
         if(entry!=null&&predicted(entry.sourceMask,bit))entry.dirty=true;
         Cached<V> hit=cache.get(key);
@@ -120,15 +157,16 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
         return !closed&&hit!=null&&hit.value()==value&&System.nanoTime()-hit.time()<ttlNanos;
     }
     private void remove(K key){Cached<V> old=cache.remove(key);if(old!=null)bytes-=old.weight();}
-    public synchronized void invalidate(K key){remove(key);Entry<V> e=pending.get(key);if(e!=null)e.dirty=true;}
+    public synchronized void invalidate(K key){remove(key);blocked.remove(key);Entry<V> e=pending.get(key);if(e!=null)e.dirty=true;}
     public synchronized void invalidateMatching(Predicate<K> match){
         new ArrayList<>(cache.keySet()).stream().filter(match).forEach(this::remove);
         recent.keySet().removeIf(match);
+        blocked.keySet().removeIf(match);
         pending.forEach((k,v)->{if(match.test(k))v.dirty=true;});
     }
     @Override public void close(){
         List<Entry<V>> abandoned;
-        synchronized(this){if(closed)return;closed=true;abandoned=new ArrayList<>(pending.values());pending.clear();cache.clear();recent.clear();bytes=0;}
+        synchronized(this){if(closed)return;closed=true;abandoned=new ArrayList<>(pending.values());pending.clear();cache.clear();recent.clear();blocked.clear();bytes=0;}
         executor.shutdownNow();abandoned.forEach(e->e.result.completeExceptionally(new CancellationException("Turbo disabled")));
     }
 }

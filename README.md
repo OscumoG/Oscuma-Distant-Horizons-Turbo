@@ -12,7 +12,7 @@ The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and t
 | Mixed section | Real snapshot columns take precedence; only absent columns use detached terrain. |
 | Entirely absent section | Sample noise, material rules and optional virtual features without creating Minecraft chunks. |
 | Partial chunk | Predict only its visual columns, without loading or completing it; never write this prediction to disk or SQLite. |
-| Outdated/unknown chunk status | Reject the request; Turbo does not upgrade saved world data or guess unknown state. |
+| Outdated/unknown chunk status | Return a controlled protocol rejection without stack traces. Cache the refusal for 30 seconds (at most 8192 sections); invalidate it when terrain changes/loads or worlds unload. Never upgrade, load or predict unknown/outdated saved terrain. Counters are aggregated in `/dhs status`. |
 | Real terrain appears later | Revalidate all source categories after encoding. Invalidate predicted chunks on both new and existing full chunk loads, without cancelling a worker's own complete-chunk snapshot reads; rebuild and check freshness before delivery. |
 | Client requests detail 7 or 8 | Directly sample a 128×128 or 256×256 prediction-only footprint into 4096 columns. If completed/outdated chunks, stored LODs, exact feature replay or borders are involved, request child sections instead. Larger details always split. |
 

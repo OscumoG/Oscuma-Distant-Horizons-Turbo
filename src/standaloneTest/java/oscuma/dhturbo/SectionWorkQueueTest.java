@@ -10,6 +10,37 @@ public final class SectionWorkQueueTest {
         try{f.get(5,TimeUnit.SECONDS);throw new AssertionError("Expected failure");}catch(ExecutionException e){check(type.isInstance(e.getCause()));}
         catch(CancellationException e){check(type.isInstance(e));}catch(Exception e){throw new AssertionError(e);}
     }
+    private static void testProtectedBackoff()throws Exception{
+        var clock=new java.util.concurrent.atomic.AtomicLong(100);
+        var attempts=new AtomicInteger();
+        try(var queue=new SectionWorkQueue<String,String>(1,2,2,8,Duration.ofMinutes(5),String::length,
+                2,Duration.ofSeconds(30),clock::get)){
+            java.util.function.Supplier<String> protectedWork=()->{
+                attempts.incrementAndGet();throw new ProtectedChunkException("OUTDATED");
+            };
+            fails(queue.submit("old",protectedWork),ProtectedChunkException.class);
+            for(int i=0;i<1000;i++)fails(queue.submit("old",protectedWork),ProtectedChunkException.class);
+            check(attempts.get()==1&&queue.rejectionStats().protectedSections()==1
+                &&queue.rejectionStats().backoffHits()==1000&&queue.rejectionStats().cachedRejections()==1);
+            check(!queue.wasRecentlyBuilt("old"));
+            // Full chunk load invalidates the refusal, without pretending an unserved tile was pushed.
+            check(!queue.invalidatePrediction("old",1));
+            check(queue.submit("old",()->"real").get().equals("real"));
+            queue.invalidate("old");fails(queue.submit("old",protectedWork),ProtectedChunkException.class);
+            clock.addAndGet(Duration.ofSeconds(30).toNanos());
+            check(queue.submit("old",()->"real").get().equals("real"));
+            for(String k:new String[]{"a","b","c"})fails(queue.submit(k,protectedWork),ProtectedChunkException.class);
+            check(queue.rejectionStats().cachedRejections()==2);
+            check(queue.submit("a",()->"new").get().equals("new"));
+            queue.invalidateMatching(k->k.equals("b"));
+            check(queue.submit("b",()->"new").get().equals("new"));
+            // A real failure must not be mistaken for a protected refusal.
+            fails(queue.submit("io",()->{throw new IllegalStateException("unexpected");}),IllegalStateException.class);
+            check(queue.submit("io",()->"ok").get().equals("ok"));
+        }
+        System.out.println("PASS: 1000 protected retries caused one worker attempt; TTL, bounds, full-load invalidation and unexpected failures checked");
+    }
+
     public static void main(String[] args)throws Exception{
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var calls=new AtomicInteger();
         try(var queue=new SectionWorkQueue<String,String>(1,2,2,8,Duration.ofMinutes(5),String::length)){
@@ -42,6 +73,7 @@ public final class SectionWorkQueueTest {
             await(realReady);check(!queue.invalidatePrediction("real",1));finishReal.countDown();check(real.get().equals("real"));
             var hold=new CountDownLatch(1);var stop=queue.submit("stop",()->{hold.countDown();await(new CountDownLatch(1));return "no";});await(hold);queue.close();fails(stop,CancellationException.class);fails(queue.submit("x",()->"x"),RejectedExecutionException.class);
         }
-        System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, recent tracking, stale push guard, retry, shutdown");
+        testProtectedBackoff();
+        System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, recent tracking, stale push guard, protected refusal backoff, retry, shutdown");
     }
 }

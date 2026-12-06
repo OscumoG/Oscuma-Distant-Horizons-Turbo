@@ -126,6 +126,23 @@ public class Protocol17Test extends TestCase
         assertEquals(ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING, response.getInt());
     }
 
+    public void testProtectedChunkRefusalIsNotAnInternalErrorOrRateLimit()
+    {
+        var refusal=new oscuma.dhturbo.ProtectedChunkException("OUTDATED");
+        Throwable wrapped=new java.util.concurrent.CompletionException(new java.util.concurrent.ExecutionException(refusal));
+        assertSame(refusal,oscuma.dhturbo.ProtectedChunkException.unwrap(wrapped));
+        assertEquals(ExceptionMessage.TYPE_REQUEST_REJECTED,LodHandler.failureType(wrapped));
+        assertTrue(LodHandler.expectedFailure(wrapped));
+        assertEquals(0,refusal.getStackTrace().length);
+        Throwable cancellation=new java.util.concurrent.CompletionException(new java.util.concurrent.ExecutionException(
+            new java.util.concurrent.CancellationException("Chunk unloaded before snapshot")));
+        assertEquals(ExceptionMessage.TYPE_RATE_LIMITED,LodHandler.failureType(cancellation));
+        assertTrue(LodHandler.expectedFailure(cancellation));
+        assertFalse(LodHandler.expectedFailure(new IllegalStateException("Unexpected corruption")));
+        assertEquals(ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING,LodHandler.failureType(
+            new oscuma.dhturbo.TurboSectionService.SplitRequired("Child sections required")));
+    }
+
     public void testUnsupportedVersionClosesUntilReconnect()
     {
         byte[] oldFrame = ByteBuffer.allocate(4).putShort((short) 16).putShort((short) 3).array();

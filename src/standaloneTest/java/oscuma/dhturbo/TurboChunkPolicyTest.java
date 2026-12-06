@@ -14,7 +14,10 @@ public final class TurboChunkPolicyTest {
             require(TurboChunkPolicy.diskEligible(state) == (state == ChunkGenerationState.NOT_GENERATED), "disk eligibility " + state);
             boolean supported = true;
             try { TurboChunkPolicy.requireSupported(state); }
-            catch (IllegalStateException expected) { supported = false; }
+            catch (ProtectedChunkException expected) {
+                supported = false;
+                require(expected.getStackTrace().length==0,"Expected refusal must not allocate a stack trace");
+            }
             require(supported == (expectedPrediction || state == ChunkGenerationState.GENERATED), "state support " + state);
         }
         for (var state : ChunkGenerationState.values()) {
@@ -27,7 +30,7 @@ public final class TurboChunkPolicyTest {
             "unknown revalidation must fail closed");
         require(!TurboChunkPolicy.canPredict(null) && !TurboChunkPolicy.diskEligible(null), "unknown status must fail closed");
         try { TurboChunkPolicy.requireSupported(null); throw new AssertionError("unknown status accepted"); }
-        catch (IllegalStateException expected) {}
+        catch (ProtectedChunkException expected) {require(expected.getMessage().contains("UNKNOWN"),"Unknown reason");}
         require(TurboChunkPolicy.canPredict(ChunkGenerationState.PARTIAL) &&
             !TurboChunkPolicy.canPredict(ChunkGenerationState.GENERATED),
             "partial-to-full transition invalidates a prediction");

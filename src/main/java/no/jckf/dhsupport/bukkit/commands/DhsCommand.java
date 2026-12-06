@@ -140,6 +140,11 @@ public class DhsCommand implements CommandExecutor
                     load.delayMs(),load.sampledPlayers()));
         }
 
+        var rejected=this.plugin.getDhSupport().getTurboRejectionStats();
+        if(rejected!=null) sender.sendMessage(ChatColor.BLUE+"Turbo protected sections: "+ChatColor.GREEN+rejected.protectedSections()
+                +ChatColor.BLUE+"; backoff hits: "+ChatColor.GREEN+rejected.backoffHits()
+                +ChatColor.BLUE+"; cached refusals: "+ChatColor.GREEN+rejected.cachedRejections()+ChatColor.BLUE+".");
+
         return true;
     }
 

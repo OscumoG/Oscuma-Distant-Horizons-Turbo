@@ -21,6 +21,6 @@ final class TurboChunkPolicy {
 
     static void requireSupported(ChunkGenerationState state) {
         if (state != ChunkGenerationState.GENERATED && !canPredict(state))
-            throw new IllegalStateException("Outdated/unknown chunk; no upgrade or generation allowed");
+            throw new ProtectedChunkException(state==null?"UNKNOWN":state.name());
     }
 }

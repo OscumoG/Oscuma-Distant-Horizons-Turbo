@@ -42,6 +42,7 @@ import no.jckf.dhsupport.core.message.plugin.PluginMessageSender;
 import no.jckf.dhsupport.core.scheduling.Scheduler;
 import no.jckf.dhsupport.core.world.WorldInterface;
 import oscuma.dhturbo.TurboSectionService;
+import oscuma.dhturbo.ProtectedChunkException;
 import no.jckf.dhsupport.bukkit.BukkitWorldInterface;
 import org.bukkit.entity.Player;
 
@@ -219,6 +220,7 @@ public class DhSupport implements Configurable
         if(service!=null)service.observePressure(now,cpu,delay);
     }
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
+    public oscuma.dhturbo.SectionWorkQueue.RejectionStats getTurboRejectionStats(){return this.turbo==null?null:this.turbo.rejectionStats();}
     public oscuma.dhturbo.TurboDiskCache.Stats getTurboDiskCacheStats(){return this.turbo==null?null:this.turbo.diskStats();}
     public void observeTurboPressure(long now,double cpu,double delay,double mspt,int sampledPlayers){
         TurboSectionService service=this.turbo;
@@ -677,8 +679,10 @@ public class DhSupport implements Configurable
             }).whenComplete((fresh,error)->{
                 this.updatingLods.remove(key);
                 if(error!=null){
-                    Throwable cause=error;
-                    while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                    Throwable cause=ProtectedChunkException.unwrap(error);
+                    // The existing row remains intact. A later chunk event or request may
+                    // revalidate the section; do not repeatedly schedule a protected refresh.
+                    if(cause instanceof ProtectedChunkException)return;
                     // Queue saturation or a new block change is temporary; retry at the next normal refresh.
                     if(cause instanceof java.util.concurrent.RejectedExecutionException
                             ||cause instanceof java.util.concurrent.CancellationException){
