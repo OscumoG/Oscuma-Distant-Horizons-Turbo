@@ -56,8 +56,12 @@ def probe(mc_main_dir):
                 raise RuntimeError("OpenGL loader libGL is unavailable")
             gl = ctypes.CDLL(gl_name, mode=ctypes.RTLD_GLOBAL)
             require(load_gl(gl_name.encode()), "SDL_GL_LoadLibrary(libGL)")
-            # RenderPearl verifies these pointers before creating its context.
-            report["gl_get_error_identity"] = ctypes.cast(gl.glGetError, pointer).value == get_proc(b"glGetError")
+            # LWJGL GL$1 resolves via glXGetProcAddress first, then dlsym only as fallback.
+            # libGL's exported dispatch trampoline is not necessarily the same pointer.
+            glx_get_proc = gl.glXGetProcAddress
+            glx_get_proc.restype, glx_get_proc.argtypes = pointer, [ctypes.c_char_p]
+            lwjgl_error = glx_get_proc(b"glGetError") or ctypes.cast(gl.glGetError, pointer).value
+            report["gl_get_error_identity"] = lwjgl_error == get_proc(b"glGetError")
             if not report["gl_get_error_identity"]:
                 raise RuntimeError("RenderPearl glGetError identity check would fail")
             # Exact attributes and utility-window flags from the original GlBackend/GlDevice.
