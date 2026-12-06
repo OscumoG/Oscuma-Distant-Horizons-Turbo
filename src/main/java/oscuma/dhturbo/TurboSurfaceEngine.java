@@ -42,10 +42,10 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
         this.sampler = new SurfaceSampler(registries, generator.generatorSettings().value(), generator.getBiomeSource(), seed);
         if (minY >= maxY || sampler.minY() < minY || sampler.maxY() > maxY)
             throw new IllegalArgumentException("Noise bounds extend outside level bounds");
-        // Nether/End noise occupies only part of the dimension's build height. The unused space is air,
-        // and an End island has air below it: neither can be represented by a ground-height field.
-        // The End declares skylight in 26.3, so topology must not be inferred from that flag alone.
-        this.profile = dimensionKey.equals(Level.END) || generator.stable(NoiseGeneratorSettings.END)
+        // Datapack dimensions may have several surfaces in one column, even with skylight and no ceiling.
+        // A full profile also preserves the void beneath End islands and the air above the Nether ceiling.
+        boolean customDimension = !dimensionKey.equals(Level.OVERWORLD) && !dimensionKey.equals(Level.NETHER);
+        this.profile = customDimension || generator.stable(NoiseGeneratorSettings.END)
                 || dimension.hasCeiling() || !dimension.hasSkyLight()
                 || sampler.minY() != minY || sampler.maxY() != maxY ? new ProfileTerrain(sampler) : null;
         this.skyLight = dimension.hasSkyLight();

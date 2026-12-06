@@ -63,6 +63,14 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                                 TurboBenchmarkSmoke.run(this,plugin,dh,nether,benchmark);
                                 TurboBenchmarkSmoke.run(this,plugin,dh,end,benchmark);
                             }
+                            String additional = System.getProperty("oscuma.turbo.extra_dimensions","");
+                            if(!additional.isEmpty()){
+                                for(String dimension : additional.split(",")){
+                                    var key=org.bukkit.NamespacedKey.fromString(dimension);
+                                    var target=getServer().getWorld(Objects.requireNonNull(key));
+                                    TurboBenchmarkSmoke.run(this,plugin,dh,target,benchmark);
+                                }
+                            }
                         }else if(System.getProperty("oscuma.turbo.cache_phase")!=null)
                             TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));
                         else if(Boolean.getBoolean("oscuma.turbo.pressure"))TurboPressureSmoke.run(this,dh,world);

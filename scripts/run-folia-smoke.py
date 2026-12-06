@@ -21,6 +21,8 @@ p.add_argument("--work", required=True, type=pathlib.Path)
 p.add_argument("--vegetation", choices=["off","approximate","replay"],default="approximate")
 p.add_argument("--structures",action="store_true")
 p.add_argument("--dimensions",action="store_true")
+p.add_argument("--extra-dimension", action="append", default=[], metavar="NAMESPACE:PATH",
+               help="Include a named datapack dimension in the benchmark")
 p.add_argument("--pressure",action="store_true")
 p.add_argument("--legacy",action="store_true",help="Verify mixed historical-row retention and atomic complete replacement")
 p.add_argument("--cache",action="store_true",help="Verify restart reuse and same-pack content invalidation")
@@ -39,6 +41,10 @@ if a.benchmark and (a.pressure or a.legacy or a.cache or a.structures or a.veget
     p.error("Benchmark mode uses the same conservative settings in both runs")
 if (a.datapack or a.worldgen_plugin) and not a.benchmark:
     p.error("Custom world generation requires benchmark mode; smoke fixtures use pinned vanilla terrain")
+for dimension in a.extra_dimension:
+    if (not a.benchmark or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", dimension)
+            or any(part in ("", ".", "..") for part in re.split(r"[:/]", dimension))):
+        p.error("Use --extra-dimension with a valid namespaced key in benchmark mode")
 if a.benchmark and a.sections < a.concurrency:
     p.error("Section count must be at least the concurrency")
 for inputs, suffix in ((a.datapack, ".zip"), (a.worldgen_plugin, ".jar")):
@@ -115,7 +121,8 @@ def run(phase=None):
     if a.benchmark:
         flags.extend([f"-Doscuma.turbo.benchmark={a.benchmark}",
                       f"-Doscuma.turbo.benchmark.sections={a.sections}",
-                      f"-Doscuma.turbo.benchmark.concurrency={a.concurrency}"])
+                      f"-Doscuma.turbo.benchmark.concurrency={a.concurrency}",
+                      "-Doscuma.turbo.extra_dimensions=" + ",".join(a.extra_dimension)])
     proc = subprocess.Popen(["java", "-Xms1G", "-Xmx3G", *flags, "-jar", str(a.server.resolve()), "nogui"],
                             cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
@@ -189,11 +196,15 @@ if a.benchmark:
     log = (work / "smoke-console.log").read_text(encoding="utf-8", errors="replace")
     results = [json.loads(line.split("LOD_BENCHMARK ", 1)[1]) for line in log.splitlines()
                if "LOD_BENCHMARK " in line]
-    expected_worlds = 3 if a.dimensions else 1
-    if len(results) != expected_worlds:
-        raise SystemExit(f"Expected {expected_worlds} benchmark results, found {len(results)}")
-    for result, dimension in zip(results, ("overworld", "the_nether", "the_end")):
-        region_dir = world / "dimensions" / "minecraft" / dimension / "region"
+    dimensions = ["minecraft:overworld"]
+    if a.dimensions:
+        dimensions += ["minecraft:the_nether", "minecraft:the_end"]
+    dimensions += a.extra_dimension
+    if [result["dimension"] for result in results] != dimensions:
+        raise SystemExit(f"Benchmark results did not cover the requested dimensions: {dimensions}")
+    for result, dimension in zip(results, dimensions):
+        namespace, name = dimension.split(":")
+        region_dir = world / "dimensions" / namespace / name / "region"
         benchmark_regions = [region for z in (511, 512, 513) for region in region_dir.glob(f"r.*.{z}.mca")]
         result["target_region_file_bytes"] = sum(region.stat().st_size for region in benchmark_regions)
         if bool(benchmark_regions) != (a.benchmark == "legacy"):

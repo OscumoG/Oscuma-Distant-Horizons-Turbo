@@ -81,10 +81,10 @@ final class TurboBenchmarkSmoke {
         }
         var latencies=results.stream().map(Request::latencyMs).sorted().toList();
         owner.getLogger().info(String.format(Locale.ROOT,
-                "LOD_BENCHMARK {\"world\":\"%s\",\"sections\":%d,\"concurrency\":%d,\"wall_ms\":%.2f,"
+                "LOD_BENCHMARK {\"world\":\"%s\",\"dimension\":\"%s\",\"sections\":%d,\"concurrency\":%d,\"wall_ms\":%.2f,"
                 +"\"sections_per_second\":%.3f,\"p50_ms\":%.2f,\"p95_ms\":%.2f,\"cpu_ms\":%.2f,"
                 +"\"maximum_sampled_global_mspt\":%.2f,\"maximum_sampled_heap_bytes\":%d,\"payload_bytes\":%d}",
-                world.getName(),sections,concurrency,elapsedMs,sections*1000/elapsedMs,
+                world.getName(),world.getKey(),sections,concurrency,elapsedMs,sections*1000/elapsedMs,
                 percentile(latencies,.50),percentile(latencies,.95),cpuMs,mspt.get(),peakHeap.get(),payloadBytes));
     }
 

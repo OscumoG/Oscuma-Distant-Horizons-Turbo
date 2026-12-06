@@ -61,7 +61,7 @@ public final class TurboSectionService implements AutoCloseable {
     /** Called during world registration, not by the sampling workers. */
     public void register(BukkitWorldInterface view){
         World world=view.turboBukkitWorld();UUID id=world.getUID();unregister(id);
-        if(world.getEnvironment()==World.Environment.CUSTOM||!(world instanceof CraftWorld craft)||world.getGenerator()!=null)return;
+        if(!(world instanceof CraftWorld craft)||world.getGenerator()!=null)return;
         var level=craft.getHandle();
         if(!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator))return;
         var materialMap=new HashMap<String,String>();

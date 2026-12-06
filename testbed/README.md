@@ -101,7 +101,8 @@ done
 
 Add `--dimensions` to measure each standard dimension or repeat `--datapack`
 with ZIPs in load order and `--worldgen-plugin` with JAR copies to exercise
-staging world generation. Supply the same inputs to both runs. The benchmark
+staging world generation. Repeat `--extra-dimension namespace:path` to include
+dimensions supplied by those packs. Supply the same inputs to both runs. The benchmark
 uses a fresh seed-9172317 loopback world, one untimed warm-up section per
 dimension, and distinct cold sections for the timed requests. Legacy mode
 generates real chunks in that disposable world. Turbo checks that the
