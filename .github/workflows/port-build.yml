@@ -192,8 +192,10 @@ jobs:
           set -euo pipefail
           cd canvas-source
           test "$(git rev-parse HEAD)" = "8f1bc5c1636ddb048b36061ff4a83759256bd1e2"
-          git config user.name 'Oscuma CI'
-          git config user.email 'oscuma-ci@invalid'
+          # Weaver creates several independent temporary Git repositories for upstream patches.
+          # The runner is disposable; a local checkout's identity does not reach those repos.
+          git config --global user.name 'Oscuma CI'
+          git config --global user.email 'oscuma-ci@invalid'
           unset BUILD_NUMBER
           bash ../scripts/gradle-ci.sh bash gradlew --no-daemon --max-workers=2 --no-parallel --no-configuration-cache applyAllPatches
           bash ../scripts/gradle-ci.sh bash gradlew --no-daemon --max-workers=2 --no-parallel --no-configuration-cache createPaperclipJar
