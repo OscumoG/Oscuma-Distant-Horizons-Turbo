@@ -328,6 +328,11 @@ EOF
 )
     if [[ -z "$target" ]]; then fail "Live update: no previously received distant leaf"; return 1; fi
     read -r x z <<< "$target"
+    local isolate_from=$(( $(line_count "$SERVER_OUT") + 1 ))
+    console "oscumaturbolive isolate $PLAYER_NAME"
+    if ! wait_for "$SERVER_OUT" "SMOKE_LIVE_ISOLATED player=$PLAYER_NAME requests=0 sync=0 realtime=true" 45 "$isolate_from"; then
+        fail "Live update: could not isolate ordinary requests"; return 1
+    fi
     local probe=(python3 -I "$TESTBED_DIR/marker_probe.py" --client-dir "$CLIENT_DIR" --level "$LEVEL_KEY" --x "$x" --z "$z")
     if ! "${probe[@]}" > "$RUN_DIR/live-before.json"; then
         fail "Live update: missing clean baseline" "$(cat "$RUN_DIR/live-before.json")"
@@ -556,7 +561,13 @@ if [[ "$TURBO_TEST" == "1" ]]; then
     # The delivery probe already decoded the mapping from the matching client SQLite row.
     if ((TURBO_OVERWORLD_OK)); then
         echo "Custom biome validated in the client database; Turbo synthetic tiles use memory cache on the server."
-        if [[ -n "${LIVE_PROBE_JAR:-}" ]]; then check_turbo_live_update; fi
+        if [[ -n "${LIVE_PROBE_JAR:-}" ]]; then
+            check_turbo_live_update
+            resume_from=$(( $(line_count "$SERVER_OUT") + 1 ))
+            console "oscumaturbolive resume $PLAYER_NAME"
+            wait_for "$SERVER_OUT" "SMOKE_LIVE_RESUMED player=$PLAYER_NAME" 30 "$resume_from" ||
+                fail "Live update: could not restore ordinary generation for later dimension checks"
+        fi
     fi
 else
 BIOME_OK=0

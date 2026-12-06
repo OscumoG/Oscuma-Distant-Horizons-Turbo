@@ -80,8 +80,6 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         Objects.requireNonNull(getCommand("oscumaturbolive")).setExecutor((sender,command,label,args)->{
             if(!(sender instanceof org.bukkit.command.ConsoleCommandSender)||args.length!=2)return false;
             try{
-                int x=Integer.parseInt(args[0]),z=Integer.parseInt(args[1]);
-                if(Math.abs((long)x)>64||Math.abs((long)z)>64)return false;
                 World world=getServer().getWorld(expected);
                 var plugin=(DhSupportBukkitPlugin)getServer().getPluginManager().getPlugin("DHSupport");
                 require(world!=null&&plugin!=null&&plugin.isEnabled(),"Disposable live world unavailable");
@@ -89,11 +87,23 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 UUID id=world.getUID();
                 require(world.getEnvironment()==World.Environment.NORMAL&&
                     dh.getWorldInterface(id).getConfig().getBool("turbo_enabled",false),"Incorrect live fixture world");
+                if("isolate".equals(args[0])){
+                    isolateLiveRequests(dh,world,args[1],false);
+                    return true;
+                }
+                if("resume".equals(args[0])){
+                    isolateLiveRequests(dh,world,args[1],true);
+                    return true;
+                }
+                int x=Integer.parseInt(args[0]),z=Integer.parseInt(args[1]);
+                if(Math.abs((long)x)>64||Math.abs((long)z)>64)return false;
                 int top=world.getMaxHeight()-5;
                 getServer().getAsyncScheduler().runNow(this,task->{
                     try{
                         // The client already received this distant leaf. Deliberate real generation is
                         // allowed ONLY here, in the disposable test server, to trigger production refresh.
+                        require(!dh.getWorldInterface(id).getConfig().getBool("distant_generation_enabled",true),
+                            "Ordinary request isolation must be established before placing the marker");
                         var initial=chunkStates(world,x,z);
                         require(initial.stream().anyMatch(s->s==ChunkGenerationState.PARTIAL||s==ChunkGenerationState.NOT_GENERATED),
                             "Live fixture is already fully generated");
@@ -118,6 +128,60 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 getLogger().log(Level.SEVERE,"SMOKE_LIVE_FAIL",failure);return false;
             }
         });
+    }
+
+    /**
+     * Keep the real-time protocol enabled, but negotiate no generation/sync during the
+     * marker experiment. The unmodified client otherwise may have an independent normal
+     * request in flight for exactly the same section; such a response cannot prove a push.
+     * This uses the ordinary session configuration and request guards, in the test JAR only.
+     */
+    private void isolateLiveRequests(DhSupport dh,World world,String name,boolean resume){
+        var player=getServer().getPlayerExact(name);
+        require(player!=null,"Disposable client is not connected");
+        UUID id=world.getUID(),playerId=player.getUniqueId();
+        player.getScheduler().run(this,task->{
+            try{
+                require(player.getWorld().getUID().equals(id),"Live probe player left the test world");
+                var cfg=dh.getPlayerConfiguration(playerId,id);
+                require(cfg!=null&&cfg.getBool("real_time_updates_enabled",false),
+                    "Real-time updates were not negotiated");
+                var worldCfg=dh.getWorldInterface(id).getConfig();
+                // The testbed begins with generation/sync enabled. Only this disposable world
+                // is changed, and no reload is performed (it would discard the served LOD history).
+                worldCfg.set("distant_generation_enabled",resume);
+                worldCfg.set("login_data_sync_enabled",resume);
+                cfg.set("distant_generation_enabled",resume);
+                cfg.set("login_data_sync_enabled",resume);
+                var message=new no.jckf.dhsupport.core.message.plugin.RemotePlayerConfigMessage();
+                message.fromConfiguration(cfg);
+                message.setGeneratorPlan(resume?no.jckf.dhsupport.core.enums.GeneratorPlan.SURFACE_ONLY:
+                    no.jckf.dhsupport.core.enums.GeneratorPlan.DISABLED);
+                dh.getPluginMessageHandler().sendPluginMessage(playerId,message);
+                if(resume){
+                    getLogger().info("SMOKE_LIVE_RESUMED player="+name);
+                    return;
+                }
+                getServer().getAsyncScheduler().runNow(this,ignored->{
+                    try{
+                        int stable=0;
+                        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+                        while(System.nanoTime()<deadline){
+                            var current=dh.getPlayerConfiguration(playerId,id);
+                            require(current!=null,"Client disconnected during isolation");
+                            if(current.getInt("active-requests",0)==0&&current.getInt("active-sync-requests",0)==0){
+                                if(++stable>=5){
+                                    getLogger().info("SMOKE_LIVE_ISOLATED player="+name+" requests=0 sync=0 realtime=true");
+                                    return;
+                                }
+                            }else stable=0;
+                            Thread.sleep(200);
+                        }
+                        throw new IllegalStateException("Ordinary request queues did not drain");
+                    }catch(Throwable failure){getLogger().log(Level.SEVERE,"SMOKE_LIVE_FAIL",failure);}
+                });
+            }catch(Throwable failure){getLogger().log(Level.SEVERE,"SMOKE_LIVE_FAIL",failure);}
+        },null);
     }
 
     @EventHandler public void onChunk(ChunkLoadEvent event){
