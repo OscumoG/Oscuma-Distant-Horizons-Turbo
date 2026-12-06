@@ -181,4 +181,9 @@ public class WorldHandler implements Listener
     {
         this.removeWorldInterface(worldUnload.getWorld());
     }
+
+    @EventHandler(priority=EventPriority.MONITOR)
+    public void onResourcesReloaded(io.papermc.paper.event.server.ServerResourcesReloadedEvent event) {
+        this.plugin.getServer().getGlobalRegionScheduler().execute(this.plugin,()->this.plugin.refreshTurboRuntime());
+    }
 }

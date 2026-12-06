@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'no.jckf.dhs'
-version = '0.1.0-dev'
+version = '0.2.0-rc.1'
 description = 'Distant Horizons Support'
 
 java {
@@ -156,3 +156,23 @@ tasks.register('testTurboLoadGate', JavaExec) {
     mainClass = 'oscuma.dhturbo.TurboLoadGateTest'
 }
 tasks.named('testTurboCore') { dependsOn 'testTurboLoadGate' }
+
+tasks.register('testTurboDiskCache', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.TurboDiskCacheTest'
+}
+tasks.named('testTurboCore') { dependsOn 'testTurboDiskCache' }
+
+// Optional interoperability check against the unmodified, checksum-pinned DH client distribution.
+tasks.register('testDhProtocolInterop', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.DhProtocolInteropTest'
+    doFirst {
+        def client = providers.gradleProperty('dhClientJar').orNull
+        if (client == null || !file(client).isFile()) throw new GradleException('Pass -PdhClientJar=/absolute/path/to/the/official/DH-3.4.0.jar')
+        classpath += files(client)
+        args file(client).absolutePath
+    }
+}

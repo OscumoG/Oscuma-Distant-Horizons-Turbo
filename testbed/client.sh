@@ -27,7 +27,10 @@ joinedFirstServer:true
 EOF
 fi
 
-exec "$PORTABLEMC" --main-dir "$MC_MAIN_DIR" start "fabric:$MC_VERSION" \
+CLIENT_JVM_ARGS=("--jvm-arg=-Xms256M,-Xmx${CLIENT_MAX_HEAP:-3G}")
+
+exec "$PORTABLEMC" --main-dir "$MC_MAIN_DIR" start "fabric:$MC_VERSION:$FABRIC_LOADER_VERSION" \
+    "${CLIENT_JVM_ARGS[@]}" \
     --mc-dir "$CLIENT_DIR" \
     --username "$PLAYER_NAME" \
     --join-server "${SERVER_HOST:-localhost}" \

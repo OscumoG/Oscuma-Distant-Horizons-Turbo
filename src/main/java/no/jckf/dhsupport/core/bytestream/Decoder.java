@@ -64,7 +64,7 @@ public class Decoder
 
     public String readShortString()
     {
-        byte[] chars = new byte[this.input.readShort()];
+        byte[] chars = new byte[this.input.readUnsignedShort()];
         this.input.readFully(chars, 0, chars.length);
         return new String(chars, StandardCharsets.UTF_8);
     }

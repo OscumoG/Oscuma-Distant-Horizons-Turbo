@@ -19,6 +19,23 @@ public final class TurboLoadGateTest {
         check(!disabled.tryAcquire(Long.MAX_VALUE));disabled.release();disabled.release();
         var cpuOff=new TurboLoadGate(2,true,0,0);
         cpuOff.observe(1,100,0);check(cpuOff.status().limit()==2);
-        System.out.println("PASS: load gate concurrency, CPU reduction, scheduler pause, recovery hysteresis, stale heartbeat, opt-out");
+        var ticks=new TurboLoadGate(4,true,0,40,50,0);
+        ticks.observe(1,0,0,39.9,3);check(ticks.status().limit()==4&&ticks.status().sampledPlayers()==3);
+        ticks.observe(2,0,0,40,3);check(ticks.status().limit()==2);
+        check(ticks.tryAcquire(3));
+        ticks.observe(4,0,0,50,3);check(ticks.status().limit()==0&&!ticks.tryAcquire(5));
+        // A limit reduction must not cancel in-flight work or allow an extra admission.
+        check(ticks.status().active()==1);ticks.release();
+        ticks.observe(6,0,0,36,3);ticks.observe(7,0,0,36,3);ticks.observe(8,0,0,36,3);
+        check(ticks.status().limit()==0);
+        ticks.observe(9,0,0,35,1);ticks.observe(10,0,0,35,1);ticks.observe(11,0,0,35,1);
+        check(ticks.status().limit()==1&&ticks.tryAcquire(12));ticks.release();
+        // Late reports cannot replace newer pressure; missing/invalid timing retains CPU/delay protection.
+        ticks.observe(10,100,1000,1000,99);check(ticks.status().limit()==1&&ticks.status().mspt()==35);
+        ticks.observe(13,Double.NaN,Double.NaN,Double.NaN,-1);
+        check(ticks.status().mspt()==-1&&ticks.status().cpuPercent()==-1&&ticks.status().sampledPlayers()==0);
+        ticks.observe(14,0,300,-1,0);check(ticks.status().limit()==0);
+        disabled.observe(2,100,1000,1000,1);check(disabled.status().limit()==2);
+        System.out.println("PASS: load gate concurrency, measured MSPT thresholds, CPU reduction, scheduler pause, gradual recovery, stale/invalid reports, opt-out");
     }
 }

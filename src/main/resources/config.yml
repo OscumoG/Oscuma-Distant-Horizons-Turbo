@@ -254,20 +254,29 @@ scheduler_threads: 4
 
 # Don't touch :)
 # Experimental, opt-in. No generated Minecraft chunks on Turbo requests.
-# Set worlds.world.turbo_enabled: true to enable only the main Overworld.
-# Existing SQLite rows are served normally; new Turbo tiles remain in a bounded memory cache.
-# Restart required after changing these settings. Unsupported worlds reject requests; no generation fallback.
+# Set worlds.<world_name>.turbo_enabled: true to enable individual worlds.
+# Existing SQLite rows are served normally; synthetic output uses bounded, separate caches.
+# Use /dhs reload after changing Turbo settings. Unsupported worlds reject requests; no generation fallback.
 turbo_enabled: false
 turbo_workers: 2
 turbo_pending: 16
-# Pressure guard: reduce new work when CPU is busy; pause if schedulers are delayed.
-# Scheduler delay is not a per-region MSPT measurement. CPU limit 0 disables CPU throttling.
+# Optional persistent synthetic cache, kept separate from data.sqlite. Fully absent sections only.
+# Generator/resources/settings are fingerprinted on workers; an unverifiable identity uses memory only.
+# Bounds are shared across worlds. Reads always recheck that all sixteen chunks remain absent.
+turbo_disk_cache: false
+turbo_disk_cache_entries: 4096
+turbo_disk_cache_mib: 128
+turbo_disk_cache_hours: 24
+# Pressure guard: worst measured five-second MSPT from the global region and a bounded
+# round-robin sample of player regions, plus CPU and scheduler delay. CPU limit 0 disables CPU throttling.
 turbo_load_guard: true
 turbo_cpu_limit_percent: 90
+turbo_mspt_reduce: 40
+turbo_mspt_pause: 50
 # Vegetation: off (surface only), approximate (fast biome-shaped trees and plants),
 # replay (experimental virtual vegetation; falls back to approximate if a feature requires a live world).
 turbo_vegetation: approximate
-# Experimental detached replay of vanilla surface structures. Disabled until explicitly enabled.
+# Experimental detached replay of supported vanilla structures. Disabled until explicitly enabled.
 turbo_structures: false
 
 config_version: 13

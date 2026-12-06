@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['port/folia-26.3']
+    paths-ignore: ['**/*.md']
 permissions:
   contents: read
 jobs:
@@ -11,31 +12,49 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
+          cache: gradle
       - name: Restore supplied upstream Gradle wrapper
         run: |
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then base64 -d gradle/wrapper/gradle-wrapper.jar.b64 > gradle/wrapper/gradle-wrapper.jar; fi
+          base64 -d gradle/wrapper/gradle-wrapper.jar.b64 > gradle/wrapper/gradle-wrapper.jar
           echo "497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
-      - name: Compile and test
-        run: bash gradlew --no-daemon buildJar_26_3 testTurboCore buildSmokePlugin
+      - name: Compile, test, and check official DH 3.4 codecs
+        shell: bash
+        run: |
+          set -euo pipefail
+          source testbed/common.sh
+          mkdir -p "$CACHE_DIR"
+          download "$DH_URL" "$DH_JAR" sha512 "$DH_SHA512"
+          python3 -I testbed/test_client_probe.py
+          bash gradlew --no-daemon buildJar_26_3 test testTurboCore testDhProtocolInterop buildSmokePlugin "-PdhClientJar=$DH_JAR"
+          sha256sum build/libs/26.3/*.jar > build/libs/26.3/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: Oscuma-Distant-Horizons-Turbo-0.1.0-dev
-          path: build/libs/26.3/*.jar
+          name: oscuma-turbo-candidate
+          path: build/libs/26.3/
           if-no-files-found: error
-
       - uses: actions/upload-artifact@v4
         with:
           name: turbo-smoke-probe
           path: build/smoke/OscumaTurboSmoke.jar
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-test-results
+          path: build/test-results/
+          if-no-files-found: warn
   folia-smoke:
     needs: compile
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [terrain, replay, pressure, cache]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v5
@@ -44,43 +63,88 @@ jobs:
           java-version: '25'
       - uses: actions/download-artifact@v4
         with:
-          name: Oscuma-Distant-Horizons-Turbo-0.1.0-dev
+          name: oscuma-turbo-candidate
           path: candidate
       - uses: actions/download-artifact@v4
         with:
           name: turbo-smoke-probe
           path: probe
-      - name: Download Folia 26.3 from official distribution service
+      - name: Download checksum-pinned official Folia
         shell: bash
         run: |
           set -euo pipefail
-          ua='OscumaDHTurboCI/0.1 (https://github.com/OscumoG/Oscuma-Distant-Horizons-Turbo)'
-          curl -fsSL --retry 3 -H "User-Agent: $ua" https://fill.papermc.io/v3/projects/folia/versions/26.3/builds -o folia-builds.json
-          jq -e 'first(.[] | select(.id == 1045)) // first(.[] | select(.channel == "STABLE")) // first(.[])' folia-builds.json > folia-selected.json
-          jq '{id, channel, downloads}' folia-selected.json
-          url=$(jq -er '.downloads."server:default".url' folia-selected.json)
-          sha=$(jq -er '.downloads."server:default".checksums.sha256' folia-selected.json)
-          curl -fsSL --retry 3 -H "User-Agent: $ua" "$url" -o folia.jar
-          echo "$sha  folia.jar" | sha256sum -c -
-      - name: Exercise actual ungenerated terrain and real-chunk replacement
+          source testbed/common.sh
+          download "$FOLIA_URL" "$PWD/folia.jar" sha256 "$FOLIA_SHA256"
+      - name: Exercise real terrain, replay, or measured tick pressure
         shell: bash
+        env:
+          SMOKE_MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           candidate=$(find candidate -type f -name '*.jar' -print -quit)
           test -n "$candidate"
-          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-smoke"
-      - name: Exercise experimental virtual vegetation replay
-        shell: bash
-        run: |
-          set -euo pipefail
-          candidate=$(find candidate -type f -name '*.jar' -print -quit)
-          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-replay" --vegetation replay --structures
+          extra=()
+          case "$SMOKE_MODE" in
+            terrain) extra=(--dimensions);;
+            replay) extra=(--vegetation replay --structures --dimensions);;
+            pressure) extra=(--pressure);;
+            cache) extra=(--cache);;
+          esac
+          python3 scripts/run-folia-smoke.py --server folia.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-turbo-$SMOKE_MODE" "${extra[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: folia-smoke-logs
+          name: folia-${{ matrix.mode }}-logs
+          path: ${{ runner.temp }}/oscuma-turbo-${{ matrix.mode }}/smoke*console.log
+          if-no-files-found: warn
+  dh-client:
+    needs: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: oscuma-turbo-candidate
+          path: candidate
+      - name: Install software graphics and official client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth imagemagick libgl1-mesa-dri libglx-mesa0 libopenal1
+          bash testbed/setup.sh
+          source testbed/common.sh
+          download "$FOLIA_URL" "$PWD/folia.jar" sha256 "$FOLIA_SHA256"
+      - name: Connect an unmodified DH 3.4 client to Turbo
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          ALSOFT_DRIVERS: 'null'
+          TURBO_TEST: '1'
+          KEEP_RUN: '1'
+          CAPTURE_CLIENT: '1'
+          SERVER_MAX_HEAP: '2G'
+          CLIENT_MAX_HEAP: '2G'
+        run: |
+          set -euo pipefail
+          export PLUGIN_JAR="$(find "$PWD/candidate" -type f -name '*.jar' -print -quit)"
+          export SERVER_JAR="$PWD/folia.jar"
+          export TEST_JAVA="$JAVA_HOME/bin/java"
+          xvfb-run -a -s '-screen 0 1280x720x24' bash testbed/test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dh-client-logs
           path: |
-            ${{ runner.temp }}/oscuma-turbo-smoke/smoke-console.log
-            ${{ runner.temp }}/oscuma-turbo-replay/smoke-console.log
-            folia-selected.json
+            testbed/run/test-turbo/*.out
+            testbed/run/test-turbo/*.json
+            testbed/run/test-turbo/*.png
+            testbed/run/test-turbo/client/logs/
+            testbed/run/test-turbo/client/crash-reports/
           if-no-files-found: warn

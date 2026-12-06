@@ -15,6 +15,7 @@ import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.QuartPos;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -26,6 +27,7 @@ import net.minecraft.world.level.levelgen.Beardifier;
 import net.minecraft.world.level.levelgen.GenerationStep;
 import net.minecraft.world.level.levelgen.LegacyRandomSource;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.WorldgenRandom;
 import net.minecraft.world.level.levelgen.XoroshiroRandomSource;
@@ -112,6 +114,7 @@ public final class RealStructures {
     private final StructureTemplateManager templates;
     private final RegistryAccess registries;
     private final DimensionType dimensionType;
+    private final ResourceKey<Level> dimensionKey;
     private final RandomState randomState;
     private final ChunkGeneratorStructureState state;
     private final LevelHeightAccessor heightAccessor;
@@ -138,15 +141,21 @@ public final class RealStructures {
     private static final Map<String, Boolean> REPORTED = new ConcurrentHashMap<>();
 
     public RealStructures(NoiseBasedChunkGenerator generator, SurfaceSampler sampler, StructureTemplateManager templates,
-                          long seed, RegistryAccess registries, DimensionType dimensionType,org.spigotmc.SpigotWorldConfig placementConfig) {
+                          long seed, RegistryAccess registries, DimensionType dimensionType, ResourceKey<Level> dimensionKey,
+                          org.spigotmc.SpigotWorldConfig placementConfig) {
         // Structure placement asks for terrain heights all the time: answer from the sampler, not the full column.
-        this.profile = null; // first Folia milestone is height-field worlds only
+        // Since 26.3 the End declares skylight too; its islands still need full column profiles.
+        this.profile = dimensionKey.equals(Level.END) || generator.stable(NoiseGeneratorSettings.END)
+                || dimensionType.hasCeiling() || !dimensionType.hasSkyLight()
+                || sampler.minY() != dimensionType.minY()
+                || sampler.maxY() != dimensionType.minY() + dimensionType.height() ? new ProfileTerrain(sampler) : null;
         this.generator = generator;
         this.sampled = new SampledHeightGenerator(generator, sampler, profile);
         this.sampler = sampler;
         this.templates = templates;
         this.registries = registries;
         this.dimensionType = dimensionType;
+        this.dimensionKey = dimensionKey;
         this.seed = seed;
         // The level's own height: structures may rise above the noise (End cities reach far above its terrain).
         this.minY = dimensionType.minY();
@@ -344,7 +353,7 @@ public final class RealStructures {
             return null;
         }
         long begin = System.nanoTime();
-        StructureStart start = structure.generate(entry.structure(), Level.OVERWORLD, registries, generator, generator.getBiomeSource(),
+        StructureStart start = structure.generate(entry.structure(), dimensionKey, registries, generator, generator.getBiomeSource(),
                 randomState.createClimateSampler(SamplerContext.builder().enableCaches().build()), randomState, templates, seed, chunk, 0, heightAccessor, structure.biomes()::contains);
         LongAdder[] cost = startCosts.computeIfAbsent(name(structure),
                 key -> new LongAdder[]{new LongAdder(), new LongAdder(), new LongAdder()});

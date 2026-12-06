@@ -13,10 +13,14 @@ import org.bukkit.World;
 import org.bukkit.craftbukkit.CraftWorld;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import com.pockyl.dhturbo.surface.TurboVegetation;
 import com.pockyl.dhturbo.surface.TurboStructures;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import java.time.Duration;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -24,25 +28,38 @@ import java.util.concurrent.*;
 public final class TurboSectionService implements AutoCloseable {
     public static final String ENABLED="turbo_enabled";
     private record Key(UUID world,int x,int z) {}
-    private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, TurboVegetation.Mode vegetation,StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig,
-                           Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine) {}
+    private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, ResourceKey<Level> dimensionKey, TurboVegetation.Mode vegetation,StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig,
+                           Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine,
+                           TurboCacheFingerprint.Snapshot fingerprint,java.util.concurrent.atomic.AtomicBoolean cacheFailed) {}
     private record Snapshot(int x,int z,ChunkSnapshot chunk) {}
     private final DhSupport dh;
     private final Map<UUID,Context> worlds=new ConcurrentHashMap<>();
     private final SectionWorkQueue<Key,LodModel> queue;
     private final TurboLoadGate loadGate;
+    private final Object diskInit=new Object();
+    private volatile TurboDiskCache disk;
+    private volatile boolean diskUnavailable,closed;
+    private final int diskEntries,diskMiB,diskHours;
+    // Cleanup is best-effort and never delays a region or global scheduler. Persisted entries remain hints:
+    // a future process must validate generator identity and all chunk states again before using any entry.
+    private static final ThreadPoolExecutor DISK_CLEANUP=new ThreadPoolExecutor(0,1,30,TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(8),r->{Thread t=new Thread(r,"OscumaDH-CacheCleanup");t.setDaemon(true);return t;});
     public TurboSectionService(DhSupport dh,int workers,int pending){
         this.dh=dh;
-        this.loadGate=new TurboLoadGate(workers,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),System.nanoTime());
+        diskEntries=Math.clamp(dh.getConfig().getInt("turbo_disk_cache_entries",4096),16,16384);
+        diskMiB=Math.clamp(dh.getConfig().getInt("turbo_disk_cache_mib",128),1,4096);
+        diskHours=Math.clamp(dh.getConfig().getInt("turbo_disk_cache_hours",24),1,168);
+        int msptLimit=Math.clamp(dh.getConfig().getInt("turbo_mspt_reduce",40),1,1000);
+        int msptPause=Math.max(msptLimit,Math.clamp(dh.getConfig().getInt("turbo_mspt_pause",50),1,1000));
+        this.loadGate=new TurboLoadGate(workers,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),msptLimit,msptPause,System.nanoTime());
         queue=new SectionWorkQueue<>(workers,pending,256,32L*1024*1024,Duration.ofMinutes(5),m->(long)m.getData().length+m.getBeacons().length);
     }
     /** Called during world registration, not by the sampling workers. */
     public void register(BukkitWorldInterface view){
         World world=view.turboBukkitWorld();UUID id=world.getUID();unregister(id);
-        if(world.getEnvironment()!=World.Environment.NORMAL||!(world instanceof CraftWorld craft)||world.getGenerator()!=null)return;
+        if(world.getEnvironment()==World.Environment.CUSTOM||!(world instanceof CraftWorld craft)||world.getGenerator()!=null)return;
         var level=craft.getHandle();
         if(!(level.getChunkSource().getGenerator() instanceof NoiseBasedChunkGenerator generator))return;
-        if(!level.dimensionType().hasSkyLight()||level.dimensionType().hasCeiling())return;
         var materialMap=new HashMap<String,String>();
         for(org.bukkit.Material material:org.bukkit.Material.values()) {
             if(!material.isBlock()||material.isLegacy())continue;
@@ -50,12 +67,29 @@ public final class TurboSectionService implements AutoCloseable {
             String mapped=view.getConfig().getString(DhsConfig.MATERIAL_MAP+'.'+shortKey,shortKey);
             if(mapped!=null&&!mapped.equals(shortKey))materialMap.put(full,Utils.namespaceKey(mapped));
         }
-        worlds.put(id,new Context(world,id,generator,level.registryAccess(),level.getSeed(),world.getMinHeight(),world.getMaxHeight(),level.paperConfig().environment.generateFlatBedrock,level.dimensionType(),TurboVegetation.Mode.parse(view.getConfig().getString("turbo_vegetation","approximate")),
-                view.getConfig().getBool("turbo_structures",false)&&level.getServer().getWorldGenSettings().options().generateStructures()?level.getStructureTemplateManager():null,level.getChunkSource().getGeneratorState().config,
-                Map.copyOf(materialMap),new java.util.concurrent.atomic.AtomicReference<>()));
+        var vegetation=TurboVegetation.Mode.parse(view.getConfig().getString("turbo_vegetation","approximate"));
+        boolean structures=view.getConfig().getBool("turbo_structures",false)&&level.getServer().getWorldGenSettings().options().generateStructures();
+        TurboCacheFingerprint.Snapshot fingerprint=null;
+        if(view.getConfig().getBool("turbo_disk_cache",false)){
+            var options=new TreeMap<String,String>();
+            options.put("vegetation",vegetation.name());options.put("structures",Boolean.toString(structures));
+            options.put("lod-model-version",Integer.toString(LodModel.VERSION));
+            materialMap.forEach((key,value)->options.put("material."+key,value));
+            try{fingerprint=TurboCacheFingerprint.capture(level,options);}
+            catch(IOException|RuntimeException|LinkageError failure){dh.warning("Turbo persistent cache unavailable for "+world.getName()+": "+failure.getClass().getSimpleName());}
+        }
+        worlds.put(id,new Context(world,id,generator,level.registryAccess(),level.getSeed(),world.getMinHeight(),world.getMaxHeight(),level.paperConfig().environment.generateFlatBedrock,level.dimensionType(),level.dimension(),vegetation,
+                structures?level.getStructureTemplateManager():null,level.getChunkSource().getGeneratorState().config,
+                Map.copyOf(materialMap),new java.util.concurrent.atomic.AtomicReference<>(),fingerprint,new java.util.concurrent.atomic.AtomicBoolean()));
     }
-    public void unregister(UUID id){worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));}
-    public void invalidate(UUID id,int blockX,int blockZ){queue.invalidate(new Key(id,Math.floorDiv(blockX,64),Math.floorDiv(blockZ,64)));}
+    public void unregister(UUID id){
+        Context previous=worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));
+        TurboDiskCache cache=disk;if(previous!=null&&cache!=null)cache.invalidateWorld(id);
+    }
+    public void invalidate(UUID id,int blockX,int blockZ){
+        int x=Math.floorDiv(blockX,64),z=Math.floorDiv(blockZ,64);queue.invalidate(new Key(id,x,z));
+        TurboDiskCache cache=disk;if(cache!=null)cache.invalidate(id,x,z);
+    }
     public boolean wasRecentlyBuilt(UUID id,int sectionX,int sectionZ){
         return worlds.containsKey(id)&&queue.wasRecentlyBuilt(new Key(id,sectionX,sectionZ));
     }
@@ -68,7 +102,12 @@ public final class TurboSectionService implements AutoCloseable {
         return queue.submit(key,()->build(key));
     }
     public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
+    public void observePressure(long now,double cpu,double delay,double mspt,int sampledPlayers){loadGate.observe(now,cpu,delay,mspt,sampledPlayers);}
     public TurboLoadGate.Status loadStatus(){return loadGate.status();}
+    public TurboDiskCache.Stats diskStats(){
+        TurboDiskCache cache=disk;
+        return cache==null?new TurboDiskCache.Stats(0,0,0,0,0,0,0):cache.stats();
+    }
     public TurboVegetation.Stats vegetationStats(UUID id){
         Context c=worlds.get(id);var engine=c==null?null:c.engine().get();
         return engine==null?new TurboVegetation.Stats(0,0,0,0,0):engine.vegetationStats();
@@ -99,6 +138,26 @@ public final class TurboSectionService implements AutoCloseable {
         await(CompletableFuture.allOf(states.toArray(CompletableFuture[]::new)));
         for(var state:states)if(state.join()!=ChunkGenerationState.GENERATED&&state.join()!=ChunkGenerationState.NOT_GENERATED)
             throw new IllegalStateException("Partial/outdated chunk; no generation allowed");
+        boolean fullyAbsent=states.stream().allMatch(state->state.join()==ChunkGenerationState.NOT_GENERATED);
+        TurboDiskCache cache=null;TurboDiskCache.Ticket ticket=null;
+        if(fullyAbsent&&context.fingerprint()!=null&&!context.cacheFailed().get()){
+            try{
+                String identity=context.fingerprint().compute(); // bounded I/O/codecs, only on this worker
+                cache=diskCache();
+                if(cache!=null){
+                    ticket=cache.begin(key.world(),identity,key.x(),key.z());
+                    var hit=cache.read(ticket);
+                    if(hit.isPresent()&&hit.get().version()==LodModel.VERSION){
+                        checkAbsent(context,key,cx0,cz0);
+                        var value=hit.get();
+                        return LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(value.version())
+                                .setTimestamp(value.timestamp()).setData(value.data()).setBeacons(value.beacons());
+                    }
+                }
+            }catch(IOException failure){
+                if(context.cacheFailed().compareAndSet(false,true))dh.warning("Turbo persistent cache fingerprint unavailable; using memory for "+context.world().getName()+": "+failure.getMessage());
+            }
+        }
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)snapshots[x*4+z]=read(context,cx0+x,cz0+z,states.get(x*4+z).join());
         view.installTurboSnapshots(key.x(),key.z(),Arrays.stream(snapshots).map(Snapshot::chunk).toArray(ChunkSnapshot[]::new));
         SectionPosition pos=new SectionPosition();pos.setDetailLevel(6);pos.setX(key.x());pos.setZ(key.z());
@@ -122,9 +181,37 @@ public final class TurboSectionService implements AutoCloseable {
         Encoder data=new Encoder(8192);lod.encode(data);
         Encoder beacons=new Encoder(16+lod.getBeacons().size()*16);beacons.writeCollection(lod.getBeacons());
         dh.getGenerationTracker().ping();
-        // No writes to SQLite in the first experimental version; old database remains untouched by Turbo.
-        return LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
+        // Synthetic/mixed output never enters the authoritative legacy SQLite database.
+        LodModel model=LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
                 .setTimestamp((int)(System.currentTimeMillis()/1000)).setData(data.toByteArray()).setBeacons(beacons.toByteArray());
+        if(fullyAbsent&&cache!=null&&ticket!=null){
+            cache.write(ticket,new TurboDiskCache.Entry(model.getVersion(),model.getTimestamp(),model.getData(),model.getBeacons()));
+            // Disk I/O can race real generation too; do not publish a stale cached or newly built approximation.
+            checkAbsent(context,key,cx0,cz0);
+        }
+        return model;
+    }
+    private void checkAbsent(Context context,Key key,int cx0,int cz0){
+        var states=new ArrayList<CompletableFuture<ChunkGenerationState>>(16);
+        for(int x=0;x<4;x++)for(int z=0;z<4;z++)states.add(context.world().getChunkGenerationStateAsync(cx0+x,cz0+z));
+        await(CompletableFuture.allOf(states.toArray(CompletableFuture[]::new)));
+        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+        for(var state:states)if(state.join()!=ChunkGenerationState.NOT_GENERATED)throw new CancellationException("Chunk generation state changed");
+    }
+    private TurboDiskCache diskCache(){
+        if(closed||diskUnavailable)return null;
+        TurboDiskCache cache=disk;if(cache!=null)return cache;
+        synchronized(diskInit){
+            if(closed||diskUnavailable)return null;
+            if(disk!=null)return disk;
+            try{
+                cache=new TurboDiskCache(Path.of(dh.getDataDirectory(),"turbo-cache"),diskEntries,diskMiB*1024L*1024,Duration.ofHours(diskHours));
+                if(closed){cache.close();return null;}
+                disk=cache;return cache;
+            }catch(IOException|RuntimeException failure){
+                diskUnavailable=true;dh.warning("Turbo disk cache unavailable; using memory: "+failure.getClass().getSimpleName());return null;
+            }
+        }
     }
     private Snapshot read(Context c,int x,int z,ChunkGenerationState state){
         if(state==ChunkGenerationState.NOT_GENERATED)return new Snapshot(x,z,null);
@@ -147,7 +234,7 @@ public final class TurboSectionService implements AutoCloseable {
             var engine=context.engine().get();
             if(engine==null){
                 var materials=context.materialMap();
-                engine=new TurboSurfaceEngine(context.generator(),context.registry(),context.seed(),context.minY(),context.maxY(),context.flatBedrock(),context.dimension(),context.vegetation(),context.templates(),context.placementConfig(),l->{
+                engine=new TurboSurfaceEngine(context.generator(),context.registry(),context.seed(),context.minY(),context.maxY(),context.flatBedrock(),context.dimension(),context.dimensionKey(),context.vegetation(),context.templates(),context.placementConfig(),l->{
                     String mapped=materials.get(l.block());
                     return mapped==null?l:new HybridLodBuilder.Layer(l.biome(),mapped,Map.of(),l.bottom(),l.top(),l.sky(),l.light());
                 });
@@ -177,5 +264,8 @@ public final class TurboSectionService implements AutoCloseable {
         }
         return new HybridLodBuilder.Present(cols,beacons);
     }
-    @Override public void close(){queue.close();worlds.clear();}
+    @Override public void close(){
+        closed=true;queue.close();worlds.clear();TurboDiskCache cache=disk;
+        if(cache!=null){cache.close();try{DISK_CLEANUP.execute(cache::maintain);}catch(RejectedExecutionException ignored){}}
+    }
 }

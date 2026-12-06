@@ -90,14 +90,21 @@ public class Encoder
 
     public void writeShortString(String value)
     {
-        this.output.writeShort(value.length());
-        this.output.write(value.getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+
+        if (bytes.length > 0xffff) {
+            throw new IllegalArgumentException("UTF-8 string exceeds the unsigned-short wire limit");
+        }
+
+        this.output.writeShort(bytes.length);
+        this.output.write(bytes);
     }
 
     public void writeString(String value)
     {
-        this.output.writeInt(value.length());
-        this.output.write(value.getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        this.output.writeInt(bytes.length);
+        this.output.write(bytes);
     }
 
     public boolean writeOptional(Object value)

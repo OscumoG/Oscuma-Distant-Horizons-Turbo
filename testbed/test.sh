@@ -15,6 +15,8 @@
 #   SKIP_BUILD   Set to 1 to reuse the last built plugin jar.
 #   PLUGIN_JAR   Test this plugin jar instead of building one.
 #   KEEP_RUN     Set to 1 to keep testbed/run/test after a passing run. It is always kept after a failure.
+#   TURBO_TEST   Set to 1 for Turbo, client-side persistence/biome checks, Nether and End.
+#   CAPTURE_CLIENT Set to 1 to save a screenshot per dimension when ImageMagick is available.
 
 set -uo pipefail
 
@@ -22,10 +24,17 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 
 require_setup
 
+export TURBO_TEST="${TURBO_TEST:-0}"
 export RUN_DIR="$TESTBED_DIR/run/test"
+if [[ "$TURBO_TEST" == "1" ]]; then export RUN_DIR="$TESTBED_DIR/run/test-turbo"; fi
 export LEVEL_NAME="${LEVEL_NAME:-DH Test World}"
 export SERVER_KEY="${SERVER_KEY:-DH testbed server!}"
 export PLAYER_NAME
+if [[ "$TURBO_TEST" == "1" ]]; then
+    export SERVER_IP=127.0.0.1 SERVER_HOST=127.0.0.1
+    export VIEW_DISTANCE=2 SIMULATION_DISTANCE=2
+    export SERVER_MAX_HEAP="${SERVER_MAX_HEAP:-3G}" CLIENT_MAX_HEAP="${CLIENT_MAX_HEAP:-3G}"
+fi
 
 SERVER_DIR="$RUN_DIR/server"
 CLIENT_DIR="$RUN_DIR/client"
@@ -50,6 +59,7 @@ expected_server_key()
 
 LEVEL_KEY="$(expected_level_key "$LEVEL_NAME")"
 NETHER_LEVEL_KEY="$(expected_level_key "${LEVEL_NAME}_nether")"
+END_LEVEL_KEY="$(expected_level_key "${LEVEL_NAME}_the_end")"
 SERVER_KEY_EXPECTED="$(expected_server_key "$SERVER_KEY")"
 
 # Datapack biome that replaces every biome in the overworld.
@@ -152,10 +162,10 @@ check_client_errors()
     local check="$1" from="$2"
     local errors
 
-    errors="$(log_text "$CLIENT_OUT" "$from" | grep -aE "\[CHAT\] (§c)?Distant Horizons: " | head -n 5)"
+    errors="$(log_text "$CLIENT_OUT" "$from" | grep -aE "\[CHAT\] (§c)?Distant Horizons: |while fetching full data source|Failed to handle the message|DataCorruptedException|Unable to get a complete buffer|Failed to (decompress|deserialize|decode)" | head -n 5)"
 
     if [[ -n "$errors" ]]; then
-        fail "$check: plugin sent errors to the player" "$(echo "$errors" | head -n 1 | sed -E 's/.*\[CHAT\] //')"
+        fail "$check: client or plugin reported errors" "$(echo "$errors" | head -n 1 | sed -E 's/.*\[CHAT\] //')"
         return 1
     fi
 
@@ -237,6 +247,105 @@ print('\n'.join(str(count) for count in counts))
 EOF
 }
 
+prepare_turbo_client()
+{
+    mkdir -p "$CLIENT_DIR/config"
+    # Only the isolated test instance is configured; the release mod remains unmodified.
+    cat > "$CLIENT_DIR/config/DistantHorizons.toml" <<'EOF'
+_version = 6
+[common.logging]
+globalFileMaxLevel = "DEBUG"
+logNetworkEventToFile = "DEBUG"
+[common.logging.warning]
+showLowMemoryWarningOnStartup = false
+[common.lodBuilding]
+dataCompression = "LZMA2"
+[common.multiThreading]
+numberOfThreads = 2
+threadRunTimeRatio = 0.5
+[client.advanced.graphics.quality]
+lodChunkRenderDistanceRadius = 32
+EOF
+    cat > "$CLIENT_DIR/options.txt" <<'EOF'
+onboardAccessibility:false
+pauseOnLostFocus:false
+skipMultiplayerWarning:true
+joinedFirstServer:true
+renderDistance:2
+simulationDistance:2
+maxFps:15
+enableVsync:false
+graphicsMode:0
+particles:2
+soundCategory_master:0.0
+overrideWidth:854
+overrideHeight:480
+EOF
+}
+
+# Requires a genuine network response and the same distant section persisted by the client.
+# Vanilla near-chunk LODs alone cannot satisfy this check.
+check_turbo_delivery()
+{
+    local label="$1" level="$2" biome="$3" from="$4" center_x="${5:-0}"
+    local report="$RUN_DIR/client-${label}.json" deadline=$((SECONDS + 180))
+    while ((SECONDS < deadline)); do
+        if python3 -I "$TESTBED_DIR/client_probe.py" --client-dir "$CLIENT_DIR" --log "$CLIENT_OUT" \
+            --level-key "$level" --biome "$biome" --since-line "$from" --center-section-x "$center_x" > "$report"; then
+            pass "$label: server LOD responses decoded and persisted by the original client, including distant biome mappings"
+            cat "$report"
+            return 0
+        fi
+        if ! kill -0 "$CLIENT_PID" 2>/dev/null || ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            fail "$label: client or server exited before LOD validation"
+            return 1
+        fi
+        sleep 5
+    done
+    fail "$label: no correlated distant LOD row with expected biome after 180 seconds" "$(cat "$report")"
+    return 1
+}
+
+capture_client()
+{
+    local label="$1"
+    if [[ "${CAPTURE_CLIENT:-0}" != "1" ]]; then return; fi
+    if ! command -v import > /dev/null 2>&1; then
+        echo "NOTE  Screenshot skipped for $label: ImageMagick import is unavailable"
+        return
+    fi
+    # Capture the original client's X display as evidence; do not post-process the image.
+    sleep 3
+    if timeout 20s import -window root "$RUN_DIR/client-${label}.png"; then
+        echo "CAPTURE  $RUN_DIR/client-${label}.png"
+    else
+        echo "NOTE  Screenshot failed for $label; network/database checks retain their own result"
+    fi
+}
+
+check_turbo_dimension()
+{
+    local dimension="$1" key="$2" label="$3" x="$4"
+    local server_mark client_mark actual
+    server_mark=$(line_count "$SERVER_OUT")
+    client_mark=$(line_count "$CLIENT_OUT")
+    console "execute in $dimension run tp $PLAYER_NAME $x 100 0"
+    if ! wait_for "$CLIENT_OUT" "Level init received for \[$dimension\]" 90 "$client_mark"; then
+        fail "$label: no level init within 90 seconds"
+        return
+    fi
+    actual="$(log_text "$CLIENT_OUT" "$client_mark" | grep -F "Level init received for [$dimension]" | tail -n 1 | sed -E 's/.*level key \[([^]]*)\].*/\1/')"
+    if [[ "$actual" != "$key" ]]; then
+        fail "$label: wrong level key" "Expected $key, got $actual"
+        return
+    fi
+    pass "$label: dimension key is $key"
+    check_turbo_delivery "$label" "$key" "minecraft:" "$client_mark" "$((x / 64))"
+    check_server_errors "$label" "$server_mark"
+    check_client_errors "$label" "$client_mark"
+    capture_client "$label"
+}
+
 stop_all()
 {
     if [[ -n "$CLIENT_PID" ]] && kill -0 "$CLIENT_PID" 2>/dev/null; then
@@ -271,7 +380,8 @@ rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR"
 mkfifo "$CONSOLE"
 
-create_biome_datapack
+create_biome_datapack || abort "Unable to prepare custom-biome datapack"
+if [[ "$TURBO_TEST" == "1" ]]; then prepare_turbo_client; fi
 
 trap stop_all EXIT
 trap 'exit 130' INT TERM
@@ -308,6 +418,10 @@ if ! wait_for "$CLIENT_OUT" "Level init received for \[minecraft:overworld\]" 60
 fi
 
 # Give the client time to send its first LOD requests.
+if [[ "$TURBO_TEST" == "1" ]]; then
+    console "gamemode creative $PLAYER_NAME"
+    console "tp $PLAYER_NAME 0 100 0"
+fi
 sleep 10
 
 LEVEL_INIT="$(log_text "$CLIENT_OUT" | grep -oE "Level init received for \[minecraft:overworld\]: server key \[[^]]*\], level key \[[^]]*\]" | tail -n 1)"
@@ -334,6 +448,15 @@ echo "Waiting for LOD generation..."
 
 SERVER_MARK=$(line_count "$SERVER_OUT")
 CLIENT_MARK=$(line_count "$CLIENT_OUT")
+if [[ "$TURBO_TEST" == "1" ]]; then
+    console "dhs status"
+    console "dhs status $PLAYER_NAME"
+    TURBO_OVERWORLD_OK=0
+    if check_turbo_delivery "overworld" "$LEVEL_KEY" "$CUSTOM_BIOME" 1; then TURBO_OVERWORLD_OK=1; fi
+    check_server_errors "Turbo LOD generation" "$SERVER_MARK"
+    check_client_errors "Turbo LOD generation" 1
+    capture_client "overworld"
+else
 LOD_OK=0
 DEADLINE=$((SECONDS + 120))
 
@@ -361,12 +484,20 @@ else
     check_client_errors "LOD generation" "$CLIENT_MARK"
 fi
 
+fi
+
 #=================#
 # 3. custom biome #
 #=================#
 
 echo "Checking custom biome in LODs..."
 
+if [[ "$TURBO_TEST" == "1" ]]; then
+    # The delivery probe already decoded the mapping from the matching client SQLite row.
+    if ((TURBO_OVERWORLD_OK)); then
+        echo "Custom biome validated in the client database; Turbo synthetic tiles use memory cache on the server."
+    fi
+else
 BIOME_OK=0
 DEADLINE=$((SECONDS + 60))
 
@@ -391,12 +522,31 @@ else
     pass "Custom biome: $CUSTOM_BIOME found ${BIOME_COUNTS[0]} times in stored LODs"
 fi
 
+fi
+
 #=====================#
 # 4. dimension switch #
 #=====================#
 
 echo "Switching to the nether..."
 
+if [[ "$TURBO_TEST" == "1" ]]; then
+    check_turbo_dimension "minecraft:the_nether" "$NETHER_LEVEL_KEY" "nether" 0
+    check_turbo_dimension "minecraft:the_end" "$END_LEVEL_KEY" "end" 1024
+    # Report the observed split/retry behavior; do not manufacture a client request.
+    python3 -I - "$RUN_DIR" <<'EOF'
+import json, pathlib, sys
+reports = [json.loads(path.read_text()) for path in pathlib.Path(sys.argv[1]).glob('client-*.json')]
+splits = sum(report['split_rejections'] for report in reports)
+children = sum(report['split_child_requests'] for report in reports)
+if splits and children:
+    print(f'PASS  Real client split fallback: {splits} larger-section rejections, {children} retried as child sections')
+elif splits:
+    print(f'NOTE  Observed {splits} larger-section rejections; no child retry captured in this run')
+else:
+    print('NOTE  Client requested leaf sections in this run; larger-section splitting is covered by codec fixtures, not claimed as observed')
+EOF
+else
 SERVER_MARK=$(line_count "$SERVER_OUT")
 CLIENT_MARK=$(line_count "$CLIENT_OUT")
 
@@ -419,6 +569,8 @@ if wait_for "$CLIENT_OUT" "Level init received for \[minecraft:the_nether\]" 60 
     fi
 else
     fail "Dimension switch: client got no level init for the nether within 60 seconds"
+fi
+
 fi
 
 #=========#

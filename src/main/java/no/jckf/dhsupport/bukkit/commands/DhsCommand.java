@@ -129,6 +129,17 @@ public class DhsCommand implements CommandExecutor
 
         sender.sendMessage(ChatColor.BLUE + "Current generation speed: " + ChatColor.GREEN + String.format("%.2f", this.plugin.getDhSupport().getGenerationTracker().getPingsPerSecond() * 16) + " CPS");
 
+        var load = this.plugin.getDhSupport().getTurboLoadStatus();
+        if (load != null) {
+            sender.sendMessage(ChatColor.BLUE + "Turbo admission: " + ChatColor.GREEN + load.active() + "/" + load.limit()
+                    + ChatColor.BLUE + " workers; guard " + (load.enabled() ? "enabled" : "disabled") + ".");
+            if (load.enabled()) sender.sendMessage(ChatColor.BLUE + String.format(java.util.Locale.ROOT,
+                    "Turbo pressure: CPU %s; measured MSPT %s; scheduler delay %.1f ms; %d recent player samples.",
+                    load.cpuPercent() < 0 ? "unavailable" : String.format(java.util.Locale.ROOT,"%.1f%%",load.cpuPercent()),
+                    load.mspt() < 0 ? "unavailable" : String.format(java.util.Locale.ROOT,"%.2f",load.mspt()),
+                    load.delayMs(),load.sampledPlayers()));
+        }
+
         return true;
     }
 
@@ -163,9 +174,17 @@ public class DhsCommand implements CommandExecutor
     {
         sender.sendMessage(ChatColor.YELLOW + "Reloading config...");
 
-        this.plugin.loadDhsConfig();
-
-        sender.sendMessage(ChatColor.GREEN + "Reload complete.");
+        this.plugin.getServer().getGlobalRegionScheduler().execute(this.plugin,()->{
+            String result;
+            try {this.plugin.loadDhsConfig();result=ChatColor.GREEN + "Reload complete; Turbo caches and workers refreshed.";}
+            catch(RuntimeException failure){
+                this.plugin.getLogger().log(java.util.logging.Level.WARNING,"Configuration reload failed",failure);
+                result=ChatColor.RED + "Reload failed; check the server log.";
+            }
+            final String message=result;
+            if(sender instanceof Player player)player.getScheduler().run(this.plugin,t->player.sendMessage(message),null);
+            else sender.sendMessage(message);
+        });
 
         return true;
     }

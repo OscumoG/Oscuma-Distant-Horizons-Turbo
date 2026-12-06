@@ -277,11 +277,15 @@ public final class VanillaSurface {
          * {@code MaterialSystem.buildSurface}. The result is valid until the next call.
          */
         public Column profileColumn(int x, int z, boolean[] solid) {
+            if (solid.length != sampler.maxY() - sampler.minY()) {
+                throw new IllegalArgumentException("Profile height differs from noise bounds");
+            }
             int seaLevel = sampler.seaLevel();
             int minY = sampler.minY();
             columnX = x;
             columnZ = z;
             columnBiome = biome(x, Math.max(seaLevel, minY), z);
+            column.biome = columnBiome;
             column.bottom = minY;
             column.top = minY;
             grow(minY + solid.length);

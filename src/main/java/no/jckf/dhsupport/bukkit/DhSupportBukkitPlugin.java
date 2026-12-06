@@ -145,6 +145,16 @@ public class DhSupportBukkitPlugin extends JavaPlugin
 
         this.configLoader = new ConfigLoader(this);
         this.configLoader.onEnable();
+        if(this.scheduler!=null)this.refreshTurboRuntime();
+    }
+
+    /** Global scheduler only. Invalidates old tasks, captured settings, and terrain caches. */
+    public void refreshTurboRuntime() {
+        if(this.dhSupport==null)return;
+        this.dhSupport.reloadTurbo();
+        if(this.turboPressure!=null){this.turboPressure.close();this.turboPressure=null;}
+        if(this.dhSupport.getConfig().getBool("turbo_load_guard",true))
+            this.turboPressure=new oscuma.dhturbo.TurboPressureMonitor(this,this.dhSupport);
     }
 
     public @Nullable World getWorld(String name)

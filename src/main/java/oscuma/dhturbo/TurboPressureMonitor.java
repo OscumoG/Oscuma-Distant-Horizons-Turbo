@@ -8,13 +8,17 @@ import java.lang.management.ManagementFactory;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Folia-safe pressure monitor. No world/chunk reads and no blocking scheduler callbacks. */
 public final class TurboPressureMonitor implements AutoCloseable {
     private final DhSupportBukkitPlugin plugin;
     private final DhSupport dh;
     private final Map<UUID,Long> pending=new ConcurrentHashMap<>();
+    private record TickSample(long at,double mspt){}
+    private final Map<UUID,TickSample> tickSamples=new ConcurrentHashMap<>();
     private final AtomicLong worstCompleted=new AtomicLong();
+    private final AtomicBoolean unavailableWarning=new AtomicBoolean();
     private final ScheduledTask task;
     private long previous;
     private int cursor;
@@ -35,11 +39,16 @@ public final class TurboPressureMonitor implements AutoCloseable {
         var online=new HashSet<UUID>();
         for(var player:players)online.add(player.getUniqueId());
         pending.keySet().removeIf(id->!online.contains(id));
+        tickSamples.entrySet().removeIf(e->!online.contains(e.getKey())||now-e.getValue().at()>TurboLoadGate.STALE_NANOS);
         long worst=worstCompleted.getAndSet(0);
         for(long started:pending.values())worst=Math.max(worst,Math.max(0,now-started));
         double regionDelay=Math.max(0,worst/1e6-50);
         double cpu=os==null?-1:os.getCpuLoad()*100;
-        dh.observeTurboPressure(now,cpu,Math.max(globalDelay,regionDelay));
+        // Folia's API reports the current region's measured five-second average.
+        // This call runs on the global region; player measurements are collected on their owners.
+        double mspt=readMspt();
+        for(TickSample sample:tickSamples.values())mspt=Math.max(mspt,sample.mspt());
+        dh.observeTurboPressure(now,cpu,Math.max(globalDelay,regionDelay),mspt,tickSamples.size());
         // Probe a bounded round-robin sample of player regions. At most one outstanding task per player.
         int n=players.size();
         if(n>0){
@@ -49,8 +58,11 @@ public final class TurboPressureMonitor implements AutoCloseable {
                 if(pending.putIfAbsent(id,now)!=null)continue;
                 try{
                     ScheduledTask probe=player.getScheduler().run(plugin,ignored->{
-                        if(!closed&&pending.remove(id,now))
+                        if(!closed&&pending.remove(id,now)){
                             worstCompleted.accumulateAndGet(Math.max(0,System.nanoTime()-now),Math::max);
+                            double measured=readMspt();
+                            if(measured>=0)tickSamples.put(id,new TickSample(System.nanoTime(),measured));
+                        }
                     },()->pending.remove(id,now));
                     if(probe==null)pending.remove(id,now);
                 }catch(IllegalStateException ignored){pending.remove(id,now);}
@@ -58,5 +70,15 @@ public final class TurboPressureMonitor implements AutoCloseable {
             cursor=(cursor+Math.min(8,n))%n;
         }else cursor=0;
     }
-    @Override public void close(){closed=true;task.cancel();pending.clear();}
+    private double readMspt(){
+        try{
+            double value=plugin.getServer().getAverageTickTime();
+            return Double.isFinite(value)&&value>=0?value:-1;
+        }catch(UnsupportedOperationException|LinkageError unavailable){
+            if(unavailableWarning.compareAndSet(false,true))plugin.getLogger().warning(
+                    "Turbo: regional tick timing is unavailable on this server; CPU and scheduler guards remain active.");
+            return -1;
+        }
+    }
+    @Override public void close(){closed=true;task.cancel();pending.clear();tickSamples.clear();}
 }

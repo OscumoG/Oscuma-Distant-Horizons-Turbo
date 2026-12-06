@@ -6,6 +6,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.material.MaterialRuleContext;
 import net.minecraft.world.level.levelgen.material.condition.ConditionEvaluator;
 import net.minecraft.world.level.levelgen.material.condition.MaterialCondition;
+import net.minecraft.world.level.levelgen.material.condition.NotCondition;
 
 /**
  * A detached version of Paper's optionally-flat-bedrock rule. Paper's original
@@ -22,8 +23,14 @@ final class DetachedBedrockCondition implements MaterialCondition {
         this.source=source;this.flatBedrock=flatBedrock;
     }
     static MaterialCondition detach(MaterialCondition condition,boolean flatBedrock) {
-        return condition instanceof OptionallyFlatBedrockCondition c
-                ? new DetachedBedrockCondition(c,flatBedrock) : condition;
+        // Nether roof bedrock is the negation of Paper's gradient. Detach nested/registry-backed
+        // conditions too, otherwise compiling that roof still dereferences a live Level.
+        return switch(condition) {
+            case OptionallyFlatBedrockCondition c -> new DetachedBedrockCondition(c,flatBedrock);
+            case NotCondition(var target) -> new NotCondition(detach(target,flatBedrock));
+            case MaterialCondition.HolderHolder(var holder) -> detach(holder.value(),flatBedrock);
+            default -> condition;
+        };
     }
     @Override public MapCodec<OptionallyFlatBedrockCondition> codec(){return source.codec();}
     @Override public ConditionEvaluator compile(MaterialRuleContext context){

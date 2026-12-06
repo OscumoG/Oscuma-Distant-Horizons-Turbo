@@ -38,12 +38,12 @@ public class CloseReasonMessage extends PluginMessage
     @Override
     public void encode(Encoder encoder)
     {
-        encoder.writeString(this.reason);
+        encoder.writeShortString(this.reason);
     }
 
     @Override
     public void decode(Decoder decoder)
     {
-        this.reason = decoder.readString();
+        this.reason = decoder.readShortString();
     }
 }

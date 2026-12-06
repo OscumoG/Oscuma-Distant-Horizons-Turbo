@@ -5,6 +5,7 @@ import net.minecraft.world.level.ChunkPos;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 /**
  * Terrain of worlds that are not a height field: the Nether's caverns under a ceiling, the End's floating islands. Every
@@ -30,7 +31,10 @@ public final class ProfileTerrain {
         this.height = sampler.maxY() - sampler.minY();
         this.cellWidth = sampler.cellWidth();
         this.cellHeight = sampler.cellHeight();
-        this.levels = height / cellHeight + 1;
+        if (height <= 0 || cellWidth <= 0 || cellHeight <= 0) {
+            throw new IllegalArgumentException("Invalid noise cell dimensions");
+        }
+        this.levels = Math.ceilDiv(height, cellHeight) + 1;
     }
 
     public int minY() {
@@ -43,6 +47,7 @@ public final class ProfileTerrain {
 
     /** The interpolated value at every cell level of a corner column. */
     double[] corner(int x, int z) {
+        checkInterrupted();
         double[] values = new double[levels];
         for (int k = 0; k < levels; k++) {
             values[k] = sampler.realDensity(x, minY + k * cellHeight, z);
@@ -55,6 +60,7 @@ public final class ProfileTerrain {
      * ({@code fx}, {@code fz} = position between them).
      */
     boolean[] column(int x, int z, double[] c00, double[] c10, double[] c01, double[] c11, double fx, double fz) {
+        checkInterrupted();
         boolean[] solid = new boolean[height];
         for (int k = 0; k + 1 < levels; k++) {
             double low = bilinear(c00[k], c10[k], c01[k], c11[k], fx, fz);
@@ -82,7 +88,12 @@ public final class ProfileTerrain {
      * between columns; rows run in parallel on a fork-join worker.
      */
     public boolean[][] tile(int minX, int minZ, int spacing, int width) {
-        boolean[][] columns = new boolean[width * width][];
+        if (spacing <= 0 || width <= 0) {
+            throw new IllegalArgumentException("Profile tile size and spacing must be positive");
+        }
+        int maxX = Math.addExact(minX, Math.multiplyExact(width - 1, spacing));
+        int maxZ = Math.addExact(minZ, Math.multiplyExact(width - 1, spacing));
+        boolean[][] columns = new boolean[Math.multiplyExact(width, width)][];
         boolean onCorners = spacing % cellWidth == 0 && Math.floorMod(minX, cellWidth) == 0
                 && Math.floorMod(minZ, cellWidth) == 0;
         if (onCorners) {
@@ -104,8 +115,8 @@ public final class ProfileTerrain {
         }
         int cornerMinX = Math.floorDiv(minX, cellWidth) * cellWidth;
         int cornerMinZ = Math.floorDiv(minZ, cellWidth) * cellWidth;
-        int cornersX = (minX + (width - 1) * spacing - cornerMinX) / cellWidth + 2;
-        int cornersZ = (minZ + (width - 1) * spacing - cornerMinZ) / cellWidth + 2;
+        int cornersX = (maxX - cornerMinX) / cellWidth + 2;
+        int cornersZ = (maxZ - cornerMinZ) / cellWidth + 2;
         double[][] corners = new double[cornersX * cornersZ][];
         List<Runnable> cornerRows = new ArrayList<>();
         for (int cz = 0; cz < cornersZ; cz++) {
@@ -176,5 +187,9 @@ public final class ProfileTerrain {
 
     public Columns columns() {
         return new Columns();
+    }
+
+    private static void checkInterrupted() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("Profile sampling interrupted");
     }
 }

@@ -81,7 +81,7 @@ public class DhSupport implements Configurable
 
     protected Map<UUID, WorldInterface> worldInterfaces = new ConcurrentHashMap<>();
 
-    private TurboSectionService turbo;
+    private volatile TurboSectionService turbo;
 
     protected PluginMessageHandler pluginMessageHandler;
 
@@ -154,6 +154,23 @@ public class DhSupport implements Configurable
         }
     }
 
+    /** Called on the global scheduler after configuration or resource reload. */
+    public void reloadTurbo() {
+        if (this.turbo == null) return;
+        int workers=Math.clamp(this.getConfig().getInt("turbo_workers",2),1,8);
+        TurboSectionService replacement=new TurboSectionService(this,workers,
+                Math.clamp(this.getConfig().getInt("turbo_pending",16),workers,128));
+        for(WorldInterface view:this.worldInterfaces.values()) {
+            if(view instanceof BukkitWorldInterface bukkit && view.getConfig().getBool(TurboSectionService.ENABLED,false)) {
+                try {replacement.register(bukkit);}
+                catch(RuntimeException|LinkageError failure) {this.warning("Turbo world registration failed after reload: "+failure.getClass().getSimpleName());}
+            }
+        }
+        TurboSectionService previous=this.turbo;
+        this.turbo=replacement;
+        previous.close();
+    }
+
     public void setDataDirectory(String dataDirectory)
     {
         this.dataDirectory = dataDirectory;
@@ -202,6 +219,11 @@ public class DhSupport implements Configurable
         if(service!=null)service.observePressure(now,cpu,delay);
     }
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
+    public oscuma.dhturbo.TurboDiskCache.Stats getTurboDiskCacheStats(){return this.turbo==null?null:this.turbo.diskStats();}
+    public void observeTurboPressure(long now,double cpu,double delay,double mspt,int sampledPlayers){
+        TurboSectionService service=this.turbo;
+        if(service!=null)service.observePressure(now,cpu,delay,mspt,sampledPlayers);
+    }
     public com.pockyl.dhturbo.surface.TurboVegetation.Stats getTurboVegetationStats(UUID id){return this.turbo.vegetationStats(id);}
     public com.pockyl.dhturbo.surface.TurboStructures.Stats getTurboStructureStats(UUID id){return this.turbo.structureStats(id);}
 

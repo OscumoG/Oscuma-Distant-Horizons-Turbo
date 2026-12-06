@@ -41,6 +41,8 @@ replay_pid*
 # Testbed downloads and runtime files
 /testbed/.cache
 /testbed/run
+__pycache__/
+*.pyc
 
 # Server runtime data
 *.sqlite

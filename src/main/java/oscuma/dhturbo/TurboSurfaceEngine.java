@@ -6,39 +6,54 @@ import com.pockyl.dhturbo.surface.VanillaSurface;
 import com.pockyl.dhturbo.surface.TurboVegetation;
 import com.pockyl.dhturbo.surface.TurboStructures;
 import com.pockyl.dhturbo.surface.RealStructures;
+import com.pockyl.dhturbo.surface.ProfileTerrain;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import java.util.*;
 import java.util.function.UnaryOperator;
 
-/** First port: actual Turbo density lattice + material rules, no features, chunks or live world access. */
+/** Detached Turbo density and material rules; sampling never accesses chunks or a live world. */
 public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
     private final SurfaceSampler sampler;
     private final VanillaSurface surface;
     private final BlockState stone;
     private final TurboVegetation vegetation;
     private final TurboStructures structures;
+    private final ProfileTerrain profile;
+    private final boolean skyLight;
+    private final boolean hasFluid;
     private final int minY, maxY;
     private final UnaryOperator<HybridLodBuilder.Layer> mapping;
 
     public TurboSurfaceEngine(NoiseBasedChunkGenerator generator, RegistryAccess registries, long seed,
-                              int minY, int maxY, boolean flatBedrock, DimensionType dimension, TurboVegetation.Mode mode, StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig, UnaryOperator<HybridLodBuilder.Layer> mapping) {
+                              int minY, int maxY, boolean flatBedrock, DimensionType dimension, ResourceKey<Level> dimensionKey, TurboVegetation.Mode mode, StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig, UnaryOperator<HybridLodBuilder.Layer> mapping) {
         this.sampler = new SurfaceSampler(registries, generator.generatorSettings().value(), generator.getBiomeSource(), seed);
-        if (sampler.minY() != minY || sampler.maxY() != maxY)
-            throw new IllegalArgumentException("Noise bounds differ from level bounds");
+        if (minY >= maxY || sampler.minY() < minY || sampler.maxY() > maxY)
+            throw new IllegalArgumentException("Noise bounds extend outside level bounds");
+        // Nether/End noise occupies only part of the dimension's build height. The unused space is air,
+        // and an End island has air below it: neither can be represented by a ground-height field.
+        // The End declares skylight in 26.3, so topology must not be inferred from that flag alone.
+        this.profile = dimensionKey.equals(Level.END) || generator.stable(NoiseGeneratorSettings.END)
+                || dimension.hasCeiling() || !dimension.hasSkyLight()
+                || sampler.minY() != minY || sampler.maxY() != maxY ? new ProfileTerrain(sampler) : null;
+        this.skyLight = dimension.hasSkyLight();
+        this.hasFluid = !generator.generatorSettings().value().defaultFluid().isAir();
         this.surface = new VanillaSurface(generator, sampler, seed, flatBedrock);
         this.stone = generator.generatorSettings().value().defaultBlock();
         this.vegetation = new TurboVegetation(generator,registries,dimension,sampler,surface,seed,mode);
-        this.structures = new TurboStructures(generator,sampler,templates,seed,registries,dimension,placementConfig);
+        this.structures = new TurboStructures(generator,sampler,templates,seed,registries,dimension,dimensionKey,placementConfig);
         this.minY=minY; this.maxY=maxY; this.mapping=Objects.requireNonNull(mapping);
     }
 
@@ -47,6 +62,7 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
 
     @Override public List<List<HybridLodBuilder.Layer>> sample(int minX,int minZ,int width) {
         if(width != HybridLodBuilder.WIDTH) throw new IllegalArgumentException("Only detail-6 sections");
+        if(profile != null) return sampleProfile(minX,minZ,width);
         // Match upstream's four-block-aligned padded lattice. The surface pass needs adjacent columns for slopes.
         int margin=vegetation.margin();
         var tile=SurfaceTile.generate(sampler,minX-margin,minZ-margin,1,width+margin*2,2,true);
@@ -89,6 +105,52 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
         return List.copyOf(result);
     }
 
+    /** Full solid/open profiles retain Nether caverns and the End's void below and between islands. */
+    private List<List<HybridLodBuilder.Layer>> sampleProfile(int minX,int minZ,int width) {
+        // The material rules inspect neighbouring heights. Keep a one-block border, also for negative positions.
+        int profileWidth=width+2,originX=Math.subtractExact(minX,1),originZ=Math.subtractExact(minZ,1);
+        boolean[][] columns=profile.tile(originX,originZ,1,profileWidth);
+        int[] tops=new int[columns.length];
+        for(int i=0;i<columns.length;i++){
+            int top=columns[i].length;
+            while(top>0&&!columns[i][top-1])top--;
+            tops[i]=Math.max(profile.minY()+top,hasFluid?sampler.seaLevel():profile.minY());
+        }
+        var built=structures.prepare(minX,minZ,width);
+        var pass=surface.pass(minX,minZ,(x,z)->tops[(x-originX)+(z-originZ)*profileWidth],true);
+        var result=new ArrayList<List<HybridLodBuilder.Layer>>(width*width);
+        // ProfileTerrain is z-major; the DH wire format, snapshots and HybridLodBuilder are x-major.
+        for(int x=0;x<width;x++){
+            if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
+            for(int z=0;z<width;z++){
+                int bx=minX+x,bz=minZ+z;
+                var col=pass.profileColumn(bx,bz,columns[(x+1)+(z+1)*profileWidth]);
+                var structure=structures.column(built,bx,bz);
+                var layers=new ArrayList<HybridLodBuilder.Layer>();
+                int bottom=minY;
+                BlockState state=profileState(col,structure,bottom);
+                Holder<Biome> biome=pass.biome(bx,bottom,bz);
+                for(int y=minY+1;y<maxY;y++){
+                    BlockState next=profileState(col,structure,y);
+                    Holder<Biome> nextBiome=pass.biome(bx,y,bz);
+                    if(!next.equals(state)||!nextBiome.equals(biome)){
+                        add(layers,biome.unwrapKey().orElseThrow().identifier().toString(),state,bottom,y);
+                        bottom=y;state=next;biome=nextBiome;
+                    }
+                }
+                add(layers,biome.unwrapKey().orElseThrow().identifier().toString(),state,bottom,maxY);
+                result.add(List.copyOf(layers));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static BlockState profileState(VanillaSurface.Column column,RealStructures.Column structure,int y){
+        if(structure!=null)for(int i=0;i<structure.bottoms().length;i++)
+            if(y>=structure.bottoms()[i]&&y<structure.tops()[i])return structure.states()[i];
+        return y>=column.bottom()&&y<column.top()?column.at(y):Blocks.AIR.defaultBlockState();
+    }
+
     private BlockState decoratedState(VanillaSurface.Column col,TurboVegetation.Decoration decoration,RealStructures.Column structure,int ground,int y){
         if(structure!=null)for(int i=0;i<structure.bottoms().length;i++)if(y>=structure.bottoms()[i]&&y<structure.tops()[i])return structure.states()[i];
         if(y<col.bottom())return stone;
@@ -105,7 +167,7 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
         state.getProperties().forEach(p->properties.put(p.getName(),propertyName(p,state.getValue(p))));
         var id=BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
         layers.add(mapping.apply(new HybridLodBuilder.Layer(biome,id,properties,low-minY,high-minY,
-                state.isAir()||state.liquid()||state.is(BlockTags.LEAVES)||!state.isSolid()?15:0,state.getLightEmission())));
+                skyLight&&(state.isAir()||state.liquid()||state.is(BlockTags.LEAVES)||!state.isSolid())?15:0,state.getLightEmission())));
     }
     @SuppressWarnings("unchecked") private static <T extends Comparable<T>> String propertyName(Property<T> property,Comparable<?> value){
         return property.getName((T)value);

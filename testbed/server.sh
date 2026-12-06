@@ -8,6 +8,8 @@
 #   PLUGIN_JAR   Use this plugin jar instead of building one. Implies SKIP_BUILD.
 #   PLAYER_NAME  Player to make operator, so /dhs works in game. Defaults to DhTester.
 #   SERVER_KEY   Sets server_key in the plugin config when it is first created.
+#   SERVER_JAR   Use a compatible Folia/Paper server JAR instead of the pinned Paper build.
+#   TEST_JAVA    Java 25 executable, overriding the downloaded Mojang runtime.
 
 set -euo pipefail
 
@@ -22,29 +24,42 @@ if [[ -z "${PLUGIN_JAR:-}" ]]; then
         (cd "$PROJECT_DIR" && ./gradlew --quiet build -x test)
     fi
 
-    PLUGIN_JAR="$(ls -t "$PROJECT_DIR"/build/libs/1.16.5/DistantHorizonsSupport-*.jar | head -n 1)"
+    PLUGIN_JAR="$(ls -t "$PROJECT_DIR"/build/libs/"$MC_VERSION"/Oscuma-Distant-Horizons-Turbo-*.jar | head -n 1)"
 fi
 
 mkdir -p "$SERVER_DIR/plugins"
 
-rm -f "$SERVER_DIR"/plugins/DistantHorizonsSupport-*.jar
+rm -f "$SERVER_DIR"/plugins/DistantHorizonsSupport-*.jar "$SERVER_DIR"/plugins/Oscuma-Distant-Horizons-Turbo-*.jar
 cp "$PLUGIN_JAR" "$SERVER_DIR/plugins/"
 
 # Start from the plugin's default config, so settings that aren't overridden keep their defaults.
-if [[ -n "${SERVER_KEY:-}" && ! -f "$SERVER_DIR/plugins/DHSupport/config.yml" ]]; then
+if [[ ( -n "${SERVER_KEY:-}" || "${TURBO_TEST:-0}" == "1" ) && ! -f "$SERVER_DIR/plugins/DHSupport/config.yml" ]]; then
     mkdir -p "$SERVER_DIR/plugins/DHSupport"
 
-    python3 -I - "$PLUGIN_JAR" "$SERVER_DIR/plugins/DHSupport/config.yml" "$SERVER_KEY" <<'EOF'
-import json, sys, zipfile
+    python3 -I - "$PLUGIN_JAR" "$SERVER_DIR/plugins/DHSupport/config.yml" "${SERVER_KEY:-}" "${TURBO_TEST:-0}" <<'EOF'
+import json, re, sys, zipfile
 
-plugin_jar, config_path, server_key = sys.argv[1:]
+plugin_jar, config_path, server_key, turbo_test = sys.argv[1:]
 
 with zipfile.ZipFile(plugin_jar) as jar:
     config = jar.read('config.yml').decode()
 
-# A JSON string is also a valid YAML string, with any quotes escaped.
+overrides = {'server_key': server_key}
+if turbo_test == '1':
+    overrides.update(turbo_enabled=True, generate_new_chunks=False, generate_new_chunks_warning=False,
+        turbo_workers=2, turbo_pending=8, turbo_load_guard=True, turbo_cpu_limit_percent=0,
+        turbo_mspt_reduce=40, turbo_mspt_pause=50, turbo_structures=False,
+        render_distance=32, client_lod_request_concurrency_limit=2, login_data_sync_rc_limit=2,
+        real_time_updates_enabled=False, check_for_updates=False)
+# Replace only root keys, retaining world overrides and avoiding duplicate YAML keys.
+for key, value in overrides.items():
+    line = key + ': ' + json.dumps(value)
+    if re.search(r'^' + re.escape(key) + r':[^\n]*$', config, re.M):
+        config = re.sub(r'^' + re.escape(key) + r':[^\n]*$', lambda ignored: line, config, flags=re.M)
+    else:
+        config += '\n' + line + '\n'
 with open(config_path, 'w') as file:
-    file.write(config.rstrip('\n') + '\n\nserver_key: ' + json.dumps(server_key) + '\n')
+    file.write(config.rstrip('\n') + '\n')
 EOF
 fi
 
@@ -57,11 +72,14 @@ if [[ ! -f "$SERVER_DIR/server.properties" ]]; then
 
     cat > "$SERVER_DIR/server.properties" <<EOF
 level-name=$ESCAPED_LEVEL_NAME
+server-ip=${SERVER_IP:-127.0.0.1}
+server-port=${SERVER_PORT:-25565}
 online-mode=false
 white-list=false
 motd=DH Support testbed
 spawn-protection=0
-view-distance=8
+view-distance=${VIEW_DISTANCE:-8}
+simulation-distance=${SIMULATION_DISTANCE:-4}
 EOF
 fi
 
@@ -87,10 +105,10 @@ print(uuid.UUID(bytes=bytes(digest)))
 EOF
 fi
 
-echo "Starting Paper $MC_VERSION with $(basename "$PLUGIN_JAR")..."
+echo "Starting $(basename "$SERVER_JAR") with $(basename "$PLUGIN_JAR")..."
 
 # Java encodes file paths using the locale. Without UTF-8, it can't create worlds with names like "世界".
 export LC_ALL=C.UTF-8
 
 cd "$SERVER_DIR"
-exec "$JAVA" -Xms2G -Xmx4G -jar "$PAPER_JAR" --nogui
+exec "$JAVA" "-Xms${SERVER_MIN_HEAP:-1G}" "-Xmx${SERVER_MAX_HEAP:-3G}" -jar "$SERVER_JAR" --nogui

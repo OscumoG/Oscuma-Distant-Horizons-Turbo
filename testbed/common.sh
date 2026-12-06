@@ -15,12 +15,13 @@ MC_MAIN_DIR="$CACHE_DIR/minecraft"
 PORTABLEMC="$CACHE_DIR/venv/bin/portablemc"
 
 # Mojang's Java runtime, installed by portablemc along with the client. The server uses it too.
-JAVA="$MC_MAIN_DIR/jvm/java-runtime-epsilon/bin/java"
+JAVA="${TEST_JAVA:-$MC_MAIN_DIR/jvm/java-runtime-epsilon/bin/java}"
 
 # Offline-mode username, shared by the client and the server's op list.
 PLAYER_NAME="${PLAYER_NAME:-DhTester}"
 
 PAPER_JAR="$CACHE_DIR/paper-$MC_VERSION-$PAPER_BUILD.jar"
+SERVER_JAR="${SERVER_JAR:-$PAPER_JAR}"
 DH_JAR="$CACHE_DIR/DistantHorizons-$DH_VERSION.jar"
 
 # download <url> <destination> <sha256|sha512> <hash>
@@ -46,7 +47,7 @@ download()
 
 require_setup()
 {
-    if [[ ! -x "$JAVA" || ! -f "$PAPER_JAR" || ! -f "$DH_JAR" || ! -x "$PORTABLEMC" ]]; then
+    if [[ ! -x "$JAVA" || ! -f "$SERVER_JAR" || ! -f "$DH_JAR" || ! -x "$PORTABLEMC" ]]; then
         echo "Testbed is not set up. Run testbed/setup.sh first." >&2
         exit 1
     fi

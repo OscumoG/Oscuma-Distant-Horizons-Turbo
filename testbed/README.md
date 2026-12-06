@@ -1,6 +1,6 @@
 # Testbed
 
-A real Paper server running the plugin, and a real Fabric client running Distant Horizons, for manual and end-to-end testing.
+A real Paper or Folia server running the plugin, and an unmodified Fabric client running Distant Horizons 3.4.0 on Minecraft 26.3, for manual and end-to-end testing.
 
 Pinned versions live in `versions.env`.
 
@@ -17,6 +17,20 @@ The server runs in offline mode with the whitelist off, and the client logs in o
 By default the main world is called `DH Test World`. The space in the name tests level key sanitizing. Set `LEVEL_NAME` before the first `server.sh` run to use another name. `server.properties` is only written when it doesn't exist, so to change it later, edit the file or delete `testbed/run`.
 
 Set `SKIP_BUILD=1` to start the server without rebuilding the plugin.
+
+Use `SERVER_JAR=/absolute/path/to/folia.jar` to test Folia instead of the pinned Paper build, and `TEST_JAVA=/absolute/path/to/java` to select Java 25 for the server. The client launcher installs its compatible Java runtime. Use a desktop session or an X server with OpenGL support for the client; a headless JVM alone cannot run Minecraft's renderer.
+
+## Protocol interoperability without Minecraft
+
+```sh
+testbed/protocol.sh
+# Or reuse the downloaded, original release:
+./gradlew test testDhProtocolInterop -PdhClientJar=/absolute/path/to/DistantHorizons-3.4.0-26.3-fabric-neoforge.jar
+```
+
+The dedicated task verifies the release JAR's SHA-512 and loads its actual classes. It checks message IDs, level and server keys, all session configuration fields, request trackers and timestamps, split reassembly, responses, partial updates, beacons, cancellation, UTF-8 error messages, and the official V1/XZ DTO reader against all 4096 columns. Trackable message allocation bypasses its loaded-game constructor guard; its original codec methods run unchanged. This is a codec test and does not claim to exercise login, rendering, or database persistence inside Minecraft.
+
+The protocol and data-format evidence is recorded in [PROTOCOL-3.4.md](PROTOCOL-3.4.md).
 
 ## Automated test
 
@@ -36,6 +50,25 @@ The plugin config gets the invalid server key `DH testbed server!`. The plugin m
 Each check also fails if the server logged exceptions, or if the plugin sent the player an error message in chat. Handler exceptions only show up in chat, not in the server log.
 
 The run directory is deleted after a passing run, and kept after a failure for its `server.out` and `client.out` logs. Set `KEEP_RUN=1` to always keep it, and `PLUGIN_JAR` to test a prebuilt jar, such as an older version.
+
+## Turbo client test
+
+```sh
+TURBO_TEST=1 KEEP_RUN=1 SERVER_JAR=/absolute/path/to/folia.jar \
+    PLUGIN_JAR=/absolute/path/to/Oscuma-Distant-Horizons-Turbo-0.2.0-rc.1.jar \
+    testbed/test.sh
+# On a Linux CI host with Xvfb and Mesa OpenGL:
+LIBGL_ALWAYS_SOFTWARE=1 TURBO_TEST=1 KEEP_RUN=1 \
+    SERVER_JAR=/absolute/path/to/folia.jar xvfb-run -a testbed/test.sh
+```
+
+This separate scenario uses `testbed/run/test-turbo`, enables Turbo, disables new Minecraft chunk generation for LOD requests, and keeps the MSPT guard active. The CPU admission threshold is disabled for reproducible shared CI scheduling; this run is not a CPU-pressure test. The server binds only to `127.0.0.1`, uses view distance 2 and at most 3 GB heap. The original client uses a small window, view distance 2 and a 32-chunk DH radius. `versions.env` also pins the Folia 26.3 build 30 artifact and hash for CI.
+
+Turbo synthetic tiles stay in server memory, so checking only the server SQLite database would miss them. `client_probe.py` correlates the real client's outgoing request tracker and packed section position with its incoming nonempty response, then requires that same distant section to exist in the **client's** `FullData` table. It decompresses that row's biome mapping and verifies the custom biome key in the overworld. The isolated test config selects XZ for the client database so this inspection needs only Python's standard library.
+
+The scenario repeats network-response and persisted-row checks in the Nether and End, checks level keys and codec errors, and reports larger-section rejection followed by child requests if the original client actually exercises that path. Unobserved splitting is explicitly reported as unobserved. A populated client database proves received data was decoded and persisted; visual correctness of every rendered block/model still requires inspecting the running client or captured images. Set `CAPTURE_CLIENT=1` to save an unaltered screenshot from the X display for each dimension using ImageMagick's `import`; unavailable screenshot support is reported separately from the network checks. Logs, per-dimension JSON reports and captures are kept with `KEEP_RUN=1`.
+
+Run `python3 -I testbed/test_client_probe.py` to verify that unrelated responses, missing rows and codec errors cannot produce a passing evidence report.
 
 ## Files
 

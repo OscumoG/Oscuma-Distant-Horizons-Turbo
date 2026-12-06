@@ -14,7 +14,7 @@ if [[ ! -x "$PORTABLEMC" ]] || ! "$PORTABLEMC" --version 2>/dev/null | grep -q "
 fi
 
 echo "Installing Minecraft $MC_VERSION with Fabric, and its Java runtime..."
-"$PORTABLEMC" --main-dir "$MC_MAIN_DIR" start "fabric:$MC_VERSION" --dry > /dev/null
+"$PORTABLEMC" --main-dir "$MC_MAIN_DIR" start "fabric:$MC_VERSION:$FABRIC_LOADER_VERSION" --dry > /dev/null
 
 download "$PAPER_URL" "$PAPER_JAR" sha256 "$PAPER_SHA256"
 download "$DH_URL" "$DH_JAR" sha512 "$DH_SHA512"

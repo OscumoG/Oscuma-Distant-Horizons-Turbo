@@ -40,7 +40,9 @@ public class PluginMessageHandler
 
     public final String pluginChannel = "distant_horizons:msg";
 
-    public final short protocolVersion = 16;
+    // DH 3.4.0, core 121e6ca29bd771fe03a603d120b74b68c3f20ba9 (ModInfo.PROTOCOL_VERSION).
+    // Its codecs retain the V1/XZ DTO reader, so existing stored LODs remain usable.
+    public final short protocolVersion = 17;
 
     private EventBus<PluginMessage> eventBus;
 

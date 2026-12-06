@@ -37,6 +37,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         getServer().getGlobalRegionScheduler().runDelayed(this,task->{
             try {
                 World world=getServer().getWorld("oscuma-turbo-smoke");
+                World nether=getServer().getWorld("oscuma-turbo-smoke_nether");
+                World end=getServer().getWorld("oscuma-turbo-smoke_the_end");
                 if(world==null)throw new IllegalStateException("Disposable world is missing");
                 var plugin=(DhSupportBukkitPlugin)getServer().getPluginManager().getPlugin("DHSupport");
                 require(plugin!=null&&plugin.isEnabled(),"DHSupport is not enabled");
@@ -49,7 +51,13 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 getLogger().info("SMOKE_SERVER "+getServer().getVersion()+" / "+getServer().getMinecraftVersion());
                 getServer().getAsyncScheduler().runNow(this,async->{
                     try {
-                        runTest(world,id,dh,plugin,folder,minY,maxY);
+                        if(System.getProperty("oscuma.turbo.cache_phase")!=null)
+                            TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));
+                        else if(Boolean.getBoolean("oscuma.turbo.pressure"))TurboPressureSmoke.run(this,dh,world);
+                        else {
+                            runTest(world,id,dh,plugin,folder,minY,maxY);
+                            if(Boolean.getBoolean("oscuma.turbo.dimensions"))TurboDimensionSmoke.run(this,plugin,dh,nether,end);
+                        }
                         getLogger().info("OSCUMA_TURBO_SMOKE_PASS");
                     } catch(Throwable e){getLogger().log(Level.SEVERE,"OSCUMA_TURBO_SMOKE_FAIL",e);}
                 });
@@ -101,8 +109,10 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         getLogger().info("SMOKE_VEGETATION replay_tiles="+stats.replayTiles()+" fallback_tiles="+stats.fallbackTiles()+" approximate_tiles="+stats.approximateTiles()+" native_tree_columns="+stats.nativeTreeColumns()+" native_plant_columns="+stats.nativePlantColumns());
         require(stats.replayTiles()+stats.fallbackTiles()+stats.approximateTiles()>=10,"Vegetation not used for cold sections");
         if("replay".equalsIgnoreCase(dh.getWorldInterface(id).getConfig().getString("turbo_vegetation","approximate"))){
-            require(stats.replayTiles()>0,"No native replay tiles");
+            require(stats.replayTiles()>=10,"Not all cold sections used native vegetation replay");
+            require(stats.fallbackTiles()==0&&stats.approximateTiles()==0,"Native vegetation replay silently fell back");
             require(stats.nativeTreeColumns()>0,"No actual replayed tree columns");
+            require(stats.nativePlantColumns()>0,"No actual replayed plant columns");
         }
 
         if(dh.getWorldInterface(id).getConfig().getBool("turbo_structures",false))testStructures(world,id,dh,plugin,folder,height);
@@ -204,59 +214,45 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
     }
 
     private void testStructures(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
-        // Look for a structure in a bounded set of isolated, previously ungenerated sections.
-        // A pass requires actual overlay columns, not merely successful initialization.
-        int tested=0;
-        int verifiedX=0,verifiedZ=0;
-        Decoded firstStructure=null;
-        // Keep the original deterministic sample, then inspect adjacent sections. A structure
-        // whose start was found within the search margin can lie entirely outside the sampled
-        // 64x64 section; zero replay errors alone do not establish that its overlay was tested.
-        // This is a bounded test-only search in the disposable seeded world, not a generation fallback.
-        record Probe(int x,int z){}
-        var candidates=new LinkedHashSet<Probe>();
-        for(int i=0;i<48;i++)candidates.add(new Probe(4608+i*8,4608+(i%4)*8));
-        for(int i=0;i<48;i++){
-            int centerX=4608+i*8,centerZ=4608+(i%4)*8;
-            for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++)
-                candidates.add(new Probe(centerX+dx,centerZ+dz));
-        }
-        var requiredTypes=Set.of("minecraft:village_plains","minecraft:ocean_ruin_warm");
+        // Fixed regression fixtures in the disposable world (seed 9172317), verified on Folia 26.3.
+        // Checking the actual section containing the pieces matters: discovering a start in
+        // the search margin does not mean that any of its blocks intersects the requested LOD.
+        record Probe(int x,int z,String type){}
+        var candidates=List.of(new Probe(4728,4632,"minecraft:village_plains"),
+                               new Probe(4777,4616,"minecraft:ocean_ruin_warm"));
         for(var probe:candidates){
-            if(firstStructure!=null&&dh.getTurboStructureStats(id).renderedTypes().containsAll(requiredTypes))break;
             int x=probe.x(),z=probe.z();
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
             var beforeStats=dh.getTurboStructureStats(id);
-            long before=beforeStats.paintedColumns();
             var m=await(dh.getLod(id,position(x,z)));
             var decoded=decode(plugin,m,height,true);
             require(all(decoded.steps(),GenerationStep.SURFACE.value),"Structure tile not synthetic");
             var afterStats=dh.getTurboStructureStats(id);
-            if(afterStats.paintedColumns()>before){
-                var newTypes=new TreeSet<>(afterStats.renderedTypes());
-                newTypes.removeAll(beforeStats.renderedTypes());
-                if(!newTypes.isEmpty())getLogger().info("SMOKE_STRUCTURE_FOUND section="+x+","+z+" types="+newTypes+" painted_delta="+(afterStats.paintedColumns()-before));
-                // Prefer a warm ocean ruin for the deterministic repeat check once found.
-                if(firstStructure==null||!beforeStats.renderedTypes().contains("minecraft:ocean_ruin_warm")){
-                    firstStructure=decoded;verifiedX=x;verifiedZ=z;
-                }
-            }
+            require(afterStats.paintedColumns()>beforeStats.paintedColumns(),"No structure overlay at "+x+","+z);
+            require(afterStats.renderedTypes().contains(probe.type()),"Missing structure fixture "+probe.type());
+            require(afterStats.failures()==0,"Structure replay failed at "+x+","+z);
+            if(probe.type().equals("minecraft:village_plains"))
+                require(afterStats.adaptedColumns()>beforeStats.adaptedColumns(),"Village did not adapt terrain");
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
             require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure tile wrote SQLite");
-            tested++;
+            getLogger().info("SMOKE_STRUCTURE_FOUND section="+x+","+z+" type="+probe.type()+" painted_delta="+(afterStats.paintedColumns()-beforeStats.paintedColumns()));
+
+            // Force fresh LOD assembly for both regression fixtures; the structure geometry
+            // remains cached, as it does when neighbouring requests revisit the same structure.
+            dh.touchLod(id,x*64,z*64,"synthetic structure repeat test");
+            var repeated=decode(plugin,await(dh.getLod(id,position(x,z))),height,true);
+            require(Arrays.equals(decoded.raw(),repeated.raw())&&decoded.mappings().equals(repeated.mappings())
+                    &&Arrays.equals(decoded.steps(),repeated.steps()),"Structure tile changed on repeat assembly: "+probe.type());
+            state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
+            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Repeated structure tile wrote SQLite");
+            getLogger().info("SMOKE_STRUCTURE_REPEAT type="+probe.type()+" deterministic_assembly=true");
         }
         var stats=dh.getTurboStructureStats(id);
-        getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" adapted_columns="+stats.adaptedColumns()+" types="+new TreeSet<>(stats.renderedTypes())+" extra_tested="+tested);
-        require(stats.paintedColumns()>0&&firstStructure!=null,"No structure overlay observed");
+        getLogger().info("SMOKE_STRUCTURES tiles="+stats.tilesWithStructures()+" columns="+stats.paintedColumns()+" failures="+stats.failures()+" adapted_columns="+stats.adaptedColumns()+" types="+new TreeSet<>(stats.renderedTypes())+" fixtures="+candidates.size());
+        require(stats.paintedColumns()>0,"No structure overlay observed");
         require(stats.renderedTypes().contains("minecraft:village_plains")&&stats.adaptedColumns()>0,"Terrain-adapting village not reproduced");
         require(stats.renderedTypes().contains("minecraft:ocean_ruin_warm"),"Warm ocean ruin not reproduced");
-        // Force a fresh LOD assembly (structure start/geometry caches may still be warm).
-        dh.touchLod(id,verifiedX*64,verifiedZ*64,"synthetic structure repeat test");
-        var repeated=decode(plugin,await(dh.getLod(id,position(verifiedX,verifiedZ))),height,true);
-        require(Arrays.equals(firstStructure.raw(),repeated.raw())&&firstStructure.mappings().equals(repeated.mappings())&&Arrays.equals(firstStructure.steps(),repeated.steps()),"Structure tile changed on repeat assembly");
-        state(world,verifiedX,verifiedZ,ChunkGenerationState.NOT_GENERATED);
-        assertRegionAbsent(folder,verifiedX,verifiedZ);
-        getLogger().info("SMOKE_STRUCTURE_REPEAT deterministic_assembly=true");
+        require(stats.failures()==0,"Structure replay reported failures");
     }
 
     private record Decoded(byte[] steps,List<String> mappings,byte[] raw){}
