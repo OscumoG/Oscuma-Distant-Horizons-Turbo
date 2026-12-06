@@ -36,14 +36,20 @@ def row(client_dir, level, x, z):
 
 def proof(client_text, server_text, level, x, z, since_line, server_since_line):
     ids = set()
-    for line in server_text.splitlines()[max(0, server_since_line - 1):]:
+    # Match the LF-based cutoffs written by Bash; CR progress records share their
+    # physical line index. Do not use universal-newline translation or splitlines().
+    server_records = (record for line in server_text.split("\n")[max(0, server_since_line - 1):]
+                      for record in line.split("\r"))
+    for line in server_records:
         match = re.search(r"TURBO_LIVE_UPDATE level=(\S+) detail=6 x=(-?\d+) z=(-?\d+) buffer=(-?\d+)", line)
         if match and match[1] == level and int(match[2]) == x and int(match[3]) == z:
             ids.add(int(match[4]))
     received = set()
     ordinary = 0
     requests = {}
-    for number, line in enumerate(client_text.splitlines(), 1):
+    records = ((number, record) for number, line in enumerate(client_text.split("\n"), 1)
+               for record in line.split("\r"))
+    for number, line in records:
         if "Sending message:" in line and "FullDataSourceRequestMessage{" in line:
             match = re.search(r"futureId=(-?\d+).*?levelName=([^,}]+).*?sectionPos=(-?\d+)", line)
             if match:
@@ -78,7 +84,8 @@ def main():
     p.add_argument("--since-line", type=int, default=1)
     p.add_argument("--server-since-line", type=int, default=1)
     a = p.parse_args()
-    report = dict(level=a.level, x=a.x, z=a.z, valid=False)
+    report = dict(level=a.level, x=a.x, z=a.z, valid=False,
+                  since_line=a.since_line, server_since_line=a.server_since_line)
     try:
         report.update(row(a.client_dir, a.level, a.x, a.z))
         if a.baseline is None:
@@ -87,7 +94,8 @@ def main():
             before = json.loads(a.baseline.read_text())
             if not before.get("valid") or before.get("marker") or any(before.get(k) != report[k] for k in ("level", "x", "z")):
                 raise ValueError("Wrong or contaminated baseline")
-            report.update(proof(a.client_log.read_text(errors="replace"), a.server_log.read_text(errors="replace"),
+            report.update(proof(a.client_log.read_bytes().decode("utf-8", errors="replace"),
+                                a.server_log.read_bytes().decode("utf-8", errors="replace"),
                                 a.level, a.x, a.z, a.since_line, a.server_since_line))
             report["changed_data"] = before["data_sha256"] != report["data_sha256"]
             report["changed_mapping"] = before["mapping_sha256"] != report["mapping_sha256"]

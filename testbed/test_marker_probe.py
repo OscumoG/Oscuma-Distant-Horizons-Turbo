@@ -29,6 +29,21 @@ class LiveProbeTest(unittest.TestCase):
             self.assertTrue(second["marker"])
             self.assertNotEqual(first["data_sha256"],second["data_sha256"])
 
+    def test_previous_response_is_not_counted_after_lf_cutoff(self):
+        packed=6|((-3&0xFFFFFFF)<<8)|(4<<36)
+        prefix="\rprogress 1\rprogress 2\r\n"
+        prefix+=f"Sending message: FullDataSourceRequestMessage{{futureId=9, levelName=TestWorld, sectionPos={packed}}}\n"
+        prefix+="\rReceived message: FullDataSourceResponseMessage{futureId=9, payload=FullDataPayload{}}\n"
+        server="TURBO_LIVE_UPDATE level=TestWorld detail=6 x=-3 z=4 buffer=87 fullyReal=false\n"
+        push="\rReceived message: [FullDataPartialUpdateMessage{levelName=TestWorld, payload=FullDataPayload{dtoBufferId=87}}]\n"
+        cutoff=prefix.count("\n")+1
+        evidence=probe.proof(prefix+push,server,"TestWorld",-3,4,cutoff,1)
+        self.assertEqual(0,evidence["ordinary_target_responses"])
+        self.assertEqual([87],evidence["received_pushes"])
+        self.assertEqual(1,probe.proof(prefix+push+
+            "Received message: FullDataSourceResponseMessage{futureId=9, payload=FullDataPayload{}}\n",
+            server,"TestWorld",-3,4,cutoff,1)["ordinary_target_responses"])
+
     def test_correlates_push_and_detects_ordinary_response(self):
         server="TURBO_LIVE_UPDATE level=TestWorld detail=6 x=-3 z=4 buffer=87 fullyReal=false\n"
         client="Received message: [FullDataPartialUpdateMessage{levelName=TestWorld, payload=FullDataPayload{dtoBufferId=87}}]\n"

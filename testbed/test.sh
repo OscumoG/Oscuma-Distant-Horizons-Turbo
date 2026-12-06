@@ -116,7 +116,9 @@ wait_for()
     local deadline=$((SECONDS + timeout))
 
     while ((SECONDS < deadline)); do
-        if log_text "$file" "$from" | grep -qE "$pattern"; then
+        # With pipefail, grep -q may close the pipe before tail/sed finish, turning a
+        # valid match into SIGPIPE. Consume the complete stream for log assertions.
+        if log_text "$file" "$from" | grep -E "$pattern" > /dev/null; then
             return 0
         fi
 
@@ -354,7 +356,7 @@ EOF
             check_client_errors "Live update" "$from"
             return 0
         fi
-        if log_text "$SERVER_OUT" "$server_from" | grep -q "SMOKE_LIVE_FAIL"; then
+        if log_text "$SERVER_OUT" "$server_from" | grep "SMOKE_LIVE_FAIL" > /dev/null; then
             fail "Live update: disposable fixture failed"; return 1
         fi
         if ! kill -0 "$CLIENT_PID" 2>/dev/null || ! kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -497,9 +499,9 @@ if [[ "$ACTUAL_KEY" != "$LEVEL_KEY" ]]; then
     fail "Login: wrong level key" "Expected $LEVEL_KEY, got $ACTUAL_KEY"
 elif [[ "$ACTUAL_SERVER_KEY" != "$SERVER_KEY_EXPECTED" ]]; then
     fail "Login: wrong server key" "Expected $SERVER_KEY_EXPECTED, got $ACTUAL_SERVER_KEY"
-elif [[ "$SERVER_KEY_EXPECTED" != "$SERVER_KEY" ]] && ! log_text "$SERVER_OUT" | grep -q "has the server key"; then
+elif [[ "$SERVER_KEY_EXPECTED" != "$SERVER_KEY" ]] && ! log_text "$SERVER_OUT" | grep "has the server key" > /dev/null; then
     fail "Login: server did not warn about the invalid server key"
-elif log_text "$CLIENT_OUT" | grep -qE "invalid (level|server) key"; then
+elif log_text "$CLIENT_OUT" | grep -E "invalid (level|server) key" > /dev/null; then
     fail "Login: client rejected a key" "$(log_text "$CLIENT_OUT" | grep -oE "Server sent invalid (level|server) key" | head -n 1)"
 elif check_server_errors "Login" "$SERVER_MARK" && check_client_errors "Login" 1; then
     pass "Login: level key is $ACTUAL_KEY, server key is \"$ACTUAL_SERVER_KEY\""
@@ -533,7 +535,7 @@ while ((SECONDS < DEADLINE)); do
     STATUS="$(log_text "$SERVER_OUT" "$((STATUS_MARK + 1))")"
     SPEED="$(echo "$STATUS" | grep -oE "Current generation speed: [0-9.]+" | tail -n 1 | grep -oE "[0-9.]+$")"
 
-    if echo "$STATUS" | grep -qE "using Distant Horizons: .*$PLAYER_NAME" \
+    if echo "$STATUS" | grep -E "using Distant Horizons: .*$PLAYER_NAME" > /dev/null \
         && [[ -n "$SPEED" ]] && awk "BEGIN { exit !($SPEED > 0) }"; then
         LOD_OK=1
         break
@@ -584,7 +586,7 @@ while ((SECONDS < DEADLINE)); do
     sleep 5
 done
 
-if log_text "$SERVER_OUT" | grep -q "Custom biomes are not supported"; then
+if log_text "$SERVER_OUT" | grep "Custom biomes are not supported" > /dev/null; then
     fail "Custom biome: server warned that custom biomes are not supported"
 elif ((!BIOME_OK)); then
     fail "Custom biome: $CUSTOM_BIOME not found in stored LODs within 60 seconds" "minecraft:custom found ${BIOME_COUNTS[1]:-0} times"
@@ -634,7 +636,7 @@ if wait_for "$CLIENT_OUT" "Level init received for \[minecraft:the_nether\]" 60 
 
     if [[ "$NETHER_KEY" != "$NETHER_LEVEL_KEY" ]]; then
         fail "Dimension switch: wrong nether level key" "Expected $NETHER_LEVEL_KEY, got $NETHER_KEY"
-    elif log_text "$CLIENT_OUT" "$CLIENT_MARK" | grep -q "invalid level key"; then
+    elif log_text "$CLIENT_OUT" "$CLIENT_MARK" | grep "invalid level key" > /dev/null; then
         fail "Dimension switch: client rejected the level key"
     elif check_server_errors "Dimension switch" "$SERVER_MARK" && check_client_errors "Dimension switch" "$CLIENT_MARK"; then
         pass "Dimension switch: nether level key is $NETHER_KEY"

@@ -68,6 +68,15 @@ class ClientProbeTest(unittest.TestCase):
         self.assertEqual(1, result["split_child_requests"])
         self.assertEqual((6, -17, -23), probe.coordinates(packed(6, -17, -23)))
 
+    def test_cutoff_matches_shell_lf_count_with_progress_carriage_returns(self):
+        prefix = "\rprogress 1\rprogress 2\r\n" + request(123) + response(123)
+        self.log.write_bytes((prefix + request(456) + response(456)).encode())
+        cutoff = prefix.count("\n") + 1
+        report = probe.inspect(self.root, self.log, "TestWorld", "dhtest:test_biome", cutoff, 0, 0)
+        self.assertEqual(1, report["requests"])
+        self.assertEqual(1, report["responses"])
+        self.assertEqual(1, report["far_rows"])
+
     def test_codec_errors_are_preserved_as_failures(self):
         result = self.inspect(request(123) + response(123) + "Unexpected error while fetching full data source\n")
         self.assertEqual(1, len(result["codec_errors"]))

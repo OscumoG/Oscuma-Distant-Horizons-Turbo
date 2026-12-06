@@ -32,8 +32,12 @@ def inspect(client_dir, log_path, level_key, biome, since_line, center_x, center
                   matching_client_rows=0, far_rows=0, biome_matches=0, wrong_biome_matches=0,
                   received_detail_levels=[], validated_detail_levels=[], matching_sections=[],
                   database_errors=[], codec_errors=[])
-    text = log_path.read_text(errors="replace") if log_path.exists() else ""
-    for line_no, line in enumerate(text.splitlines(), 1):
+    # Bash wc -l/tail index LF-delimited physical lines. PortableMC progress output
+    # contains bare CR; read_text/splitlines would silently count extra phantom lines.
+    text = log_path.read_bytes().decode("utf-8", errors="replace") if log_path.exists() else ""
+    records = ((number, record) for number, line in enumerate(text.split("\n"), 1)
+               for record in line.split("\r"))
+    for line_no, line in records:
         if "Sending message:" in line and "FullDataSourceRequestMessage{" in line:
             match = re.search(r"futureId=(-?\d+).*?levelName=([^,}]+).*?sectionPos=(-?\d+)", line)
             if not match:
