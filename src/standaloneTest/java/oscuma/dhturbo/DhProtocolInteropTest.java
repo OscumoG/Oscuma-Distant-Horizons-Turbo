@@ -68,6 +68,7 @@ public final class DhProtocolInteropTest
         test.config();
         test.requests();
         test.fullData();
+        test.coarseData();
         test.errorsAndCancellation();
         System.out.println("PASS: unmodified DH 3.4.0 / protocol 17 codecs: registry, level init, config, requests, split DTO, response, partial update, beacon, cancellation and UTF-8 errors");
         System.out.println("PASS: V1/XZ LOD data decoded by the official reader; all 4096 columns preserved, no database conversion");
@@ -261,6 +262,33 @@ public final class DhProtocolInteropTest
         decoded = decodeSent(update, 9, "fullData.FullDataPartialUpdateMessage");
         equal(LEVEL, call(decoded, "getLevelName"), "partial update level");
         checkPayload(field(decoded, "payload"));
+    }
+
+    private void coarseData() throws Exception
+    {
+        var layer=new HybridLodBuilder.Layer("minecraft:plains","minecraft:stone",Map.of(),0,384,0,0);
+        var layers=Collections.nCopies(4096,List.of(layer));
+        for(int detail=7;detail<=8;detail++){
+            var pos=new SectionPosition();pos.setDetailLevel(detail);pos.setX(-17);pos.setZ(23);
+            var lod=new HybridLodBuilder().buildPredicted(null,pos,384,layers);
+            Encoder out=new Encoder();lod.encode(out);
+            byte[] bytes=out.toByteArray();
+            long packed=java.nio.ByteBuffer.wrap(bytes).getLong();
+            equal((long)detail,packed&255L,"coarse wire detail");
+            Class<?> dtoClass=dh("core.sql.dto.FullDataSourceV2DTO");
+            Object dto=dtoClass.getMethod("CreateEmptyDataSourceForDecoding").invoke(null);
+            ByteBuf input=Unpooled.wrappedBuffer(bytes);
+            try{
+                dtoClass.getMethod("decode",ByteBuf.class).invoke(dto,input);
+                equal(0,input.readableBytes(),"coarse DTO consumption");
+                Object dataSource=call(dto,"createUnitTestDataSource");
+                try{
+                    Object[] columns=(Object[])field(dataSource,"dataPoints");
+                    equal(4096,columns.length,"coarse columns");
+                    for(Object column:columns)equal(1,((List<?>)column).size(),"coarse vertical coverage");
+                }finally{((AutoCloseable)dataSource).close();}
+            }finally{input.release();((AutoCloseable)dto).close();}
+        }
     }
 
     private void checkPayload(Object payload) throws Exception

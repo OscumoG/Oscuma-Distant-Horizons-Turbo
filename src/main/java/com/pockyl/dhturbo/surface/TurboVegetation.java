@@ -54,6 +54,10 @@ public final class TurboVegetation {
     }
     public Decoration decorate(RealTrees.TileTrees placed,VanillaSurface.Column column,int ground,
                                int x,int z,int localX,int localZ,int width){
+        return decorate(placed,column,ground,x,z,localX,localZ,width,1);
+    }
+    public Decoration decorate(RealTrees.TileTrees placed,VanillaSurface.Column column,int ground,
+                               int x,int z,int localX,int localZ,int width,int spacing){
         if(mode==Mode.OFF||ground<sampler.seaLevel()||ground<=column.bottom()||ground>column.top())
             return new Decoration(null,null,null);
         var base=column.at(ground-1);
@@ -67,8 +71,9 @@ public final class TurboVegetation {
                 canopy=FakeTrees.at(seed,x,z,1,BiomeLook.of(column.biome()));
             return new Decoration(canopy,placed.tops()[i],placed.plants()[i]);
         }
-        var canopy=treeSoil(base)?FakeTrees.at(seed,x,z,1,BiomeLook.of(column.biome())):null;
-        var plant=GroundCover.at(seed,x,ground,z,column.biome(),column.biome(),base);
+        var canopy=treeSoil(base)?FakeTrees.at(seed,x,z,spacing,BiomeLook.of(column.biome())):null;
+        // A single small flower should not occupy an entire distant 2x2 or 4x4 LOD column.
+        var plant=spacing==1?GroundCover.at(seed,x,ground,z,column.biome(),column.biome(),base):null;
         if(plant!=null&&(plant.isSolid()||!plant.getFluidState().isEmpty()))plant=null;
         return new Decoration(canopy,null,plant);
     }

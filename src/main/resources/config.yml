@@ -258,6 +258,8 @@ scheduler_threads: 4
 # Existing SQLite rows are served normally; synthetic output uses bounded, separate caches.
 # Use /dhs reload after changing Turbo settings. Unsupported worlds reject requests; no generation fallback.
 turbo_enabled: false
+# Direct detail 7/8 only for prediction-only sections; otherwise DH splits into children.
+turbo_coarse_lods: true
 turbo_workers: 2
 turbo_pending: 16
 # Optional persistent synthetic cache, kept separate from data.sqlite. Fully absent sections only.

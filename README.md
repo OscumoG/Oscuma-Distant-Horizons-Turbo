@@ -14,7 +14,7 @@ The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and t
 | Partial chunk | Predict only its visual columns, without loading or completing it; never write this prediction to disk or SQLite. |
 | Outdated/unknown chunk status | Reject the request; Turbo does not upgrade saved world data or guess unknown state. |
 | Real terrain appears later | Invalidate cached/in-flight synthetic work, recheck generation state before delivery and rebuild from real snapshots. |
-| Client asks for a section larger than detail 6 | Return DH's `SECTION_REQUIRES_SPLITTING` response. The client requests children; direct coarse aggregation is not implemented. |
+| Client requests detail 7 or 8 | Directly sample a 128×128 or 256×256 prediction-only footprint into 4096 columns. If completed/outdated chunks, stored LODs, exact feature replay or borders are involved, request child sections instead. Larger details always split. |
 
 Overworld uses a height-field approximation. Nether and End use full vertical density profiles, including Nether cavities, fluid and ceiling, and End islands with air beneath them. The vertical range, default block/fluid, biomes and skylight flag come from the registered generator/dimension. In 26.3 the vanilla End has `has_skylight: true`; this does not change its full-profile selection.
 
@@ -32,6 +32,7 @@ Turbo remains opt-in. Merge settings into the existing YAML; do not create dupli
 
 ```yaml
 turbo_enabled: false
+turbo_coarse_lods: true
 turbo_workers: 2
 turbo_pending: 16
 turbo_vegetation: approximate
@@ -68,7 +69,7 @@ With defaults, measured MSPT at 40 reduces new-work concurrency and at 50 pauses
 
 ### Caches and existing data
 
-Memory caching is bounded to 256 sections, 32 MiB and five minutes, with deduplication and a bounded pending queue. Recently served sections are tracked separately for bounded live refreshes.
+Memory caching is bounded to 256 sections, 32 MiB and five minutes, with deduplication and a bounded pending queue. Cache keys include detail; a leaf change invalidates its detail-7 and detail-8 ancestors. Coarse predictions are memory-only and never enter the original database. Recently served sections are tracked separately for bounded live refreshes.
 
 Optional disk caching is stored in `plugins/DHSupport/turbo-cache`, **separate from `data.sqlite`**. Only entirely absent sections are eligible. Before and after a disk hit, all sixteen chunks must still be `NOT_GENERATED`. Checksummed files are written by atomic rename, bounded by entries, bytes and TTL, and keyed by world/coordinates plus a conservative generation fingerprint. That fingerprint includes active registries/tags/resources/templates, effective settings/salts, seed, dimension, materials and plugin/server code. Fingerprinting and filesystem work run on workers. An unavailable identity or cache falls back to memory.
 

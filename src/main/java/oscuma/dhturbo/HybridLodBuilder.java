@@ -59,9 +59,7 @@ public final class HybridLodBuilder {
         // One noise tile per section, and none for completely explored terrain.
         List<List<Layer>> synthetic = needsTurbo ? Objects.requireNonNull(turbo.sample(minX,minZ,WIDTH)) : List.of();
         if (needsTurbo && synthetic.size() != WIDTH*WIDTH) throw new IllegalStateException("Incomplete Turbo tile");
-        var ids = new LinkedHashMap<Material,Integer>();
-        var mappings = new ArrayList<IdMapping>();
-        var columns = new ArrayList<List<DataPoint>>(WIDTH*WIDTH);
+        var layersByColumn = new ArrayList<List<Layer>>(WIDTH*WIDTH);
         var beacons = new ArrayList<Beacon>();
         for (var chunk : chunks) if (chunk instanceof Present p) beacons.addAll(p.beacons());
         byte[] steps = new byte[WIDTH*WIDTH];
@@ -71,6 +69,26 @@ public final class HybridLodBuilder {
             boolean real = chunk instanceof Present;
             List<Layer> layers = real ? ((Present)chunk).columns().get(columnIndex(x%CHUNK,z%CHUNK,CHUNK)) : synthetic.get(index);
             steps[index] = (byte)(real ? GenerationStep.LIGHT.value : GenerationStep.SURFACE.value);
+            layersByColumn.add(layers);
+        }
+        return assemble(world,position,height,layersByColumn,beacons,steps);
+    }
+
+    /** Prediction-only coarse sections use the same wire format with a wider packed position. */
+    public HybridLod buildPredicted(WorldInterface world,SectionPosition position,int height,List<List<Layer>> layers){
+        if(position.getDetailLevel()<7||position.getDetailLevel()>8||height<1||height>4095||Lod.width!=WIDTH)
+            throw new IllegalArgumentException("Unsupported coarse section or height");
+        byte[] steps=new byte[WIDTH*WIDTH];Arrays.fill(steps,(byte)GenerationStep.SURFACE.value);
+        return assemble(world,position,height,layers,List.of(),steps);
+    }
+
+    private HybridLod assemble(WorldInterface world,SectionPosition position,int height,List<List<Layer>> layersByColumn,
+                               List<Beacon> beacons,byte[] steps){
+        if(layersByColumn.size()!=WIDTH*WIDTH)throw new IllegalStateException("Incomplete LOD tile");
+        var ids = new LinkedHashMap<Material,Integer>();
+        var mappings = new ArrayList<IdMapping>();
+        var columns = new ArrayList<List<DataPoint>>(WIDTH*WIDTH);
+        for(var layers:layersByColumn){
             var points = new ArrayList<DataPoint>();
             // Turbo emits bottom-to-top runs with Y relative to world minimum; DHS expects top-to-bottom.
             var ordered = new ArrayList<>(layers);

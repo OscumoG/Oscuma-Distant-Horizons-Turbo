@@ -27,7 +27,11 @@ import java.util.concurrent.*;
 /** Experimental service: every request loads only confirmed GENERATED chunks; all other work is pure noise. */
 public final class TurboSectionService implements AutoCloseable {
     public static final String ENABLED="turbo_enabled";
-    private record Key(UUID world,int x,int z) {}
+    /** A larger section must be split when existing data or exact feature replay takes precedence. */
+    public static final class SplitRequired extends RuntimeException {
+        public SplitRequired(String message){super(message);}
+    }
+    private record Key(UUID world,int detail,int x,int z) {}
     private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, ResourceKey<Level> dimensionKey, TurboVegetation.Mode vegetation,StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig,
                            Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine,
                            TurboCacheFingerprint.Snapshot fingerprint,java.util.concurrent.atomic.AtomicBoolean cacheFailed) {}
@@ -87,18 +91,26 @@ public final class TurboSectionService implements AutoCloseable {
         TurboDiskCache cache=disk;if(previous!=null&&cache!=null)cache.invalidateWorld(id);
     }
     public void invalidate(UUID id,int blockX,int blockZ){
-        int x=Math.floorDiv(blockX,64),z=Math.floorDiv(blockZ,64);queue.invalidate(new Key(id,x,z));
+        int x=Math.floorDiv(blockX,64),z=Math.floorDiv(blockZ,64);
+        for(int detail=6;detail<=8;detail++)
+            queue.invalidate(new Key(id,detail,Math.floorDiv(blockX,1<<detail),Math.floorDiv(blockZ,1<<detail)));
         TurboDiskCache cache=disk;if(cache!=null)cache.invalidate(id,x,z);
     }
     public boolean wasRecentlyBuilt(UUID id,int sectionX,int sectionZ){
-        return worlds.containsKey(id)&&queue.wasRecentlyBuilt(new Key(id,sectionX,sectionZ));
+        if(!worlds.containsKey(id))return false;
+        for(int detail=6;detail<=8;detail++){
+            int scale=1<<(detail-6);
+            if(queue.wasRecentlyBuilt(new Key(id,detail,Math.floorDiv(sectionX,scale),Math.floorDiv(sectionZ,scale))))return true;
+        }
+        return false;
     }
     public boolean isCurrent(LodModel model){
-        return worlds.containsKey(model.getWorldId())&&queue.isCurrentValue(new Key(model.getWorldId(),model.getX(),model.getZ()),model);
+        return worlds.containsKey(model.getWorldId())&&queue.isCurrentValue(new Key(model.getWorldId(),model.getDetailLevel(),model.getX(),model.getZ()),model);
     }
     public CompletableFuture<LodModel> request(UUID id,SectionPosition position){
-        if(position.getDetailLevel()!=6)return CompletableFuture.failedFuture(new IllegalArgumentException("Unsupported LOD detail"));
-        Key key=new Key(id,position.getX(),position.getZ());
+        int detail=position.getDetailLevel();
+        if(detail<6||detail>8)return CompletableFuture.failedFuture(new SplitRequired("Unsupported LOD detail"));
+        Key key=new Key(id,detail,position.getX(),position.getZ());
         return queue.submit(key,()->build(key));
     }
     public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
@@ -125,6 +137,7 @@ public final class TurboSectionService implements AutoCloseable {
         if(context==null)throw new IllegalStateException("Turbo unsupported for this world");
         if(dh.isPaused())throw new RejectedExecutionException("DHS paused");
         if(!(dh.getWorldInterface(key.world()) instanceof BukkitWorldInterface root))throw new IllegalStateException("World unloaded");
+        if(key.detail()>6)return buildCoarse(key,context,root);
         int minX=Math.multiplyExact(key.x(),64),minZ=Math.multiplyExact(key.z(),64);
         boolean inside=await(dh.getScheduler().runOnMainThread(()->root.isInsideWorldBorder(minX,minZ,64)));
         if(!inside)throw new IllegalArgumentException("Outside world border");
@@ -190,6 +203,54 @@ public final class TurboSectionService implements AutoCloseable {
         }
         return model;
     }
+    /** Direct coarse predictions never replace existing leaf data and are not persisted. */
+    private LodModel buildCoarse(Key key,Context context,BukkitWorldInterface root){
+        if(!root.getConfig().getBool("turbo_coarse_lods",true)
+                ||context.vegetation()==TurboVegetation.Mode.REPLAY||context.templates()!=null)
+            throw new SplitRequired("Exact feature replay or coarse setting requires child sections");
+        int width=1<<key.detail(), spacing=width/64;
+        long bx=(long)key.x()*width,bz=(long)key.z()*width;
+        if(bx < -30_000_000L||bz < -30_000_000L||bx+width>30_000_000L||bz+width>30_000_000L)
+            throw new SplitRequired("Coarse section crosses Minecraft bounds");
+        int minX=(int)bx,minZ=(int)bz;
+        boolean inside=await(dh.getScheduler().runOnMainThread(()->{
+            Integer cx=root.getWorldBorderX(),cz=root.getWorldBorderZ(),radius=root.getWorldBorderRadius();
+            return cx==null||cz==null||radius==null||
+                (bx>=(long)cx-radius&&bz>=(long)cz-radius&&bx+width-1<=(long)cx+radius&&bz+width-1<=(long)cz+radius);
+        }));
+        if(!inside)throw new SplitRequired("Coarse section crosses the world border");
+        checkCoarseSources(key,context,minX,minZ,width);
+        var view=(BukkitWorldInterface)root.newInstance();
+        SectionPosition pos=new SectionPosition();pos.setDetailLevel(key.detail());pos.setX(key.x());pos.setZ(key.z());
+        var lod=new HybridLodBuilder().buildPredicted(view,pos,context.maxY()-context.minY(),
+            engine(context).sampleCoarse(minX,minZ,spacing));
+        Encoder data=new Encoder(8192);lod.encode(data);
+        // Check again after sampling and compression. A load event also invalidates pending ancestors.
+        checkCoarseSources(key,context,minX,minZ,width);
+        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+        dh.getGenerationTracker().ping();
+        return LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setDetailLevel(key.detail())
+            .setVersion(LodModel.VERSION).setTimestamp((int)(System.currentTimeMillis()/1000))
+            .setData(data.toByteArray()).setBeacons(new byte[4]);
+    }
+
+    private void checkCoarseSources(Key key,Context context,int minX,int minZ,int width){
+        int leafX=Math.floorDiv(minX,64),leafZ=Math.floorDiv(minZ,64),leaves=width/64;
+        if(await(dh.getLodRepository().lodExistsInAreaAsync(key.world(),leafX,leafZ,leafX+leaves-1,leafZ+leaves-1)))
+            throw new SplitRequired("Coarse section contains stored LOD data");
+        int chunkX=Math.floorDiv(minX,16),chunkZ=Math.floorDiv(minZ,16),chunks=width/16;
+        // Bound outstanding world status requests even at detail 8 (256 chunks).
+        for(int first=0;first<chunks*chunks;first+=16){
+            if(Thread.currentThread().isInterrupted())throw new CancellationException("Interrupted");
+            var batch=new ArrayList<CompletableFuture<ChunkGenerationState>>(16);
+            for(int i=first;i<Math.min(first+16,chunks*chunks);i++)
+                batch.add(context.world().getChunkGenerationStateAsync(chunkX+i/chunks,chunkZ+i%chunks));
+            await(CompletableFuture.allOf(batch.toArray(CompletableFuture[]::new)));
+            for(var state:batch)if(!TurboChunkPolicy.canPredict(state.join()))
+                throw new SplitRequired("Coarse section contains completed or outdated terrain");
+        }
+    }
+
     private void checkAbsent(Context context,Key key,int cx0,int cz0){
         var states=new ArrayList<CompletableFuture<ChunkGenerationState>>(16);
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)states.add(context.world().getChunkGenerationStateAsync(cx0+x,cz0+z));

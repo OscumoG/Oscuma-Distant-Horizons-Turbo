@@ -38,7 +38,7 @@ DH 3.4.0 adds **data format V3 for block-model generation**. When reading older 
 
 Primary code: [FullDataSourceV2DTO](https://gitlab.com/jeseibel/distant-horizons-core/-/blob/121e6ca29bd771fe03a603d120b74b68c3f20ba9/core/src/main/java/com/seibel/distanthorizons/core/sql/dto/FullDataSourceV2DTO.java).
 
-The plugin serves detail level 6 and responds to larger sections with `SectionRequiresSplittingException`. DH's [AbstractFullDataNetworkRequestQueue](https://gitlab.com/jeseibel/distant-horizons-core/-/blob/121e6ca29bd771fe03a603d120b74b68c3f20ba9/core/src/main/java/com/seibel/distanthorizons/core/multiplayer/client/AbstractFullDataNetworkRequestQueue.java) handles this response by splitting the request. Direct server-side multiresolution delivery is an optional optimization, not a prerequisite of protocol 17.
+The plugin serves detail 6 and can directly sample details 7–8 when the entire footprint is prediction-only. For existing terrain, stored leaf data, exact feature replay, border crossings or other details it responds with `SectionRequiresSplittingException`. DH's [AbstractFullDataNetworkRequestQueue](https://gitlab.com/jeseibel/distant-horizons-core/-/blob/121e6ca29bd771fe03a603d120b74b68c3f20ba9/core/src/main/java/com/seibel/distanthorizons/core/multiplayer/client/AbstractFullDataNetworkRequestQueue.java) handles this response by splitting the request. Direct delivery uses the same V1 reader with a wider packed section position; the original-codec test covers 4096 columns at each supported detail. Multiresolution delivery is an optimization, not a prerequisite of protocol 17.
 
 ## Verification boundaries
 

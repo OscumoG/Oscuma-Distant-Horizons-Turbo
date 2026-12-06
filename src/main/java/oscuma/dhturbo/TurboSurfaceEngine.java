@@ -61,23 +61,34 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
     public TurboStructures.Stats structureStats(){return structures.stats();}
 
     @Override public List<List<HybridLodBuilder.Layer>> sample(int minX,int minZ,int width) {
-        if(width != HybridLodBuilder.WIDTH) throw new IllegalArgumentException("Only detail-6 sections");
-        if(profile != null) return sampleProfile(minX,minZ,width);
+        if(width != HybridLodBuilder.WIDTH) throw new IllegalArgumentException("Only 64-column sections");
+        return sampleGrid(minX,minZ,width,1);
+    }
+
+    /** Direct sampling, retaining 4096 columns regardless of detail. Called only for prediction-only footprints. */
+    public List<List<HybridLodBuilder.Layer>> sampleCoarse(int minX,int minZ,int spacing) {
+        if(spacing!=2&&spacing!=4)throw new IllegalArgumentException("Unsupported coarse spacing");
+        return sampleGrid(minX,minZ,HybridLodBuilder.WIDTH,spacing);
+    }
+
+    private List<List<HybridLodBuilder.Layer>> sampleGrid(int minX,int minZ,int width,int spacing) {
+        if(profile != null) return sampleProfile(minX,minZ,width,spacing);
         // Match upstream's four-block-aligned padded lattice. The surface pass needs adjacent columns for slopes.
-        int margin=vegetation.margin();
-        var tile=SurfaceTile.generate(sampler,minX-margin,minZ-margin,1,width+margin*2,2,true);
-        var built=structures.prepare(tile,minX,minZ,width);
+        int margin=Math.max(1,Math.ceilDiv(vegetation.margin(),spacing));
+        var tile=SurfaceTile.generate(sampler,minX-margin*spacing,minZ-margin*spacing,spacing,width+margin*2,2,true);
+        // Coarse admission excludes exact structure/vegetation replay; don't run full-detail virtual pieces here.
+        var built=spacing==1?structures.prepare(tile,minX,minZ,width):List.<RealStructures.Built>of();
         var placed=vegetation.prepare(tile,minX,minZ,width);
         var pass=surface.pass(minX,minZ,(x,z)->Math.max(tile.heightAt(x,z),sampler.seaLevel()),true);
         var result=new ArrayList<List<HybridLodBuilder.Layer>>(width*width);
         for(int x=0;x<width;x++) {
             if(Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
             for(int z=0;z<width;z++) {
-                int bx=minX+x,bz=minZ+z;
+                int bx=minX+x*spacing,bz=minZ+z*spacing;
                 int ground=tile.height(x+margin,z+margin);
                 var col=pass.column(bx,bz,ground);
                 var structure=structures.column(built,bx,bz);
-                var decoration=structure==null?vegetation.decorate(placed,col,ground,bx,bz,x,z,width):new TurboVegetation.Decoration(null,null,null);
+                var decoration=structure==null?vegetation.decorate(placed,col,ground,bx,bz,x,z,width,spacing):new TurboVegetation.Decoration(null,null,null);
                 var biome=col.biome().unwrapKey().orElseThrow().identifier().toString();
                 var layers=new ArrayList<HybridLodBuilder.Layer>();
                 if(col.bottom()<minY || col.top()>maxY || col.bottom()>col.top()) throw new IllegalStateException("Invalid surface column");
@@ -106,24 +117,25 @@ public final class TurboSurfaceEngine implements HybridLodBuilder.TurboSampler {
     }
 
     /** Full solid/open profiles retain Nether caverns and the End's void below and between islands. */
-    private List<List<HybridLodBuilder.Layer>> sampleProfile(int minX,int minZ,int width) {
+    private List<List<HybridLodBuilder.Layer>> sampleProfile(int minX,int minZ,int width,int spacing) {
         // The material rules inspect neighbouring heights. Keep a one-block border, also for negative positions.
-        int profileWidth=width+2,originX=Math.subtractExact(minX,1),originZ=Math.subtractExact(minZ,1);
-        boolean[][] columns=profile.tile(originX,originZ,1,profileWidth);
+        int profileWidth=width+2,originX=Math.subtractExact(minX,spacing),originZ=Math.subtractExact(minZ,spacing);
+        boolean[][] columns=profile.tile(originX,originZ,spacing,profileWidth);
         int[] tops=new int[columns.length];
         for(int i=0;i<columns.length;i++){
             int top=columns[i].length;
             while(top>0&&!columns[i][top-1])top--;
             tops[i]=Math.max(profile.minY()+top,hasFluid?sampler.seaLevel():profile.minY());
         }
-        var built=structures.prepare(minX,minZ,width);
-        var pass=surface.pass(minX,minZ,(x,z)->tops[(x-originX)+(z-originZ)*profileWidth],true);
+        var built=spacing==1?structures.prepare(minX,minZ,width):List.<RealStructures.Built>of();
+        var pass=surface.pass(minX,minZ,(x,z)->tops[Math.clamp(Math.floorDiv(x-originX,spacing),0,profileWidth-1)
+            +Math.clamp(Math.floorDiv(z-originZ,spacing),0,profileWidth-1)*profileWidth],true);
         var result=new ArrayList<List<HybridLodBuilder.Layer>>(width*width);
         // ProfileTerrain is z-major; the DH wire format, snapshots and HybridLodBuilder are x-major.
         for(int x=0;x<width;x++){
             if(Thread.currentThread().isInterrupted())throw new java.util.concurrent.CancellationException();
             for(int z=0;z<width;z++){
-                int bx=minX+x,bz=minZ+z;
+                int bx=minX+x*spacing,bz=minZ+z*spacing;
                 var col=pass.profileColumn(bx,bz,columns[(x+1)+(z+1)*profileWidth]);
                 var structure=structures.column(built,bx,bz);
                 var layers=new ArrayList<HybridLodBuilder.Layer>();

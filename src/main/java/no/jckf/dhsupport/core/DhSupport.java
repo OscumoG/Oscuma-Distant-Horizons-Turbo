@@ -450,6 +450,14 @@ public class DhSupport implements Configurable
 
     public CompletableFuture<LodModel> getLod(UUID worldId, SectionPosition position)
     {
+        if(position.getDetailLevel()!=6){
+            WorldInterface world=this.getWorldInterface(worldId);
+            TurboSectionService service=this.turbo;
+            if(world==null||service==null||!world.getConfig().getBool(TurboSectionService.ENABLED,false))
+                return CompletableFuture.failedFuture(new TurboSectionService.SplitRequired("Direct coarse LOD unavailable"));
+            // Never consult the leaf-only SQLite table using a coarse section's coordinates.
+            return service.request(worldId,position);
+        }
         return this.getLodRepository()
             .loadLodAsync(worldId, position.getX(), position.getZ())
             .thenComposeAsync((modelFromDb) -> {

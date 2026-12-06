@@ -43,6 +43,12 @@ public class LodModel extends Model
 
     protected int version;
 
+    // Transient transport metadata; the legacy SQL table remains detail-6 only.
+    protected int detailLevel = 6;
+
+    public LodModel setDetailLevel(int detailLevel) { this.detailLevel=detailLevel; return this; }
+    public int getDetailLevel() { return this.detailLevel; }
+
     public LodModel setWorldId(UUID worldId)
     {
         this.worldId = worldId;

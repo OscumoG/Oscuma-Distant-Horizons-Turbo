@@ -35,6 +35,8 @@ public class LodRepository
 
     protected static final String SQL_LOD_EXISTS = "SELECT EXISTS( SELECT 1 FROM lods WHERE worldId = ? AND x = ? AND z = ? )";
 
+    protected static final String SQL_LOD_EXISTS_IN_AREA = "SELECT EXISTS(SELECT 1 FROM lods WHERE worldId = ? AND x BETWEEN ? AND ? AND z BETWEEN ? AND ?)";
+
     protected static final String SQL_DELETE_LOD = "DELETE FROM lods WHERE worldId = ? AND x = ? AND z = ?";
 
     protected static final String SQL_TRIM_LODS = "DELETE FROM lods WHERE worldId = ? AND (x < ? OR z < ? OR x > ? OR z > ?)";
@@ -145,6 +147,23 @@ public class LodRepository
             this.database.clearQueryCache();
 
             return false;
+        }
+    }
+
+    /** Fail closed: a database read error must not authorize a coarse prediction. */
+    public boolean lodExistsInArea(UUID worldId,int minX,int minZ,int maxX,int maxZ)
+    {
+        try {
+            PreparedStatement statement=this.database.prepareAndReuse(SQL_LOD_EXISTS_IN_AREA);
+            statement.setString(1,worldId.toString());statement.setInt(2,minX);statement.setInt(3,maxX);
+            statement.setInt(4,minZ);statement.setInt(5,maxZ);
+            try(ResultSet result=statement.executeQuery()){
+                if(!result.next())throw new SQLException("Missing range result");
+                return result.getInt(1)==1;
+            }
+        } catch(SQLException failure){
+            this.database.clearQueryCache();
+            throw new IllegalStateException("Could not verify stored LOD range",failure);
         }
     }
 

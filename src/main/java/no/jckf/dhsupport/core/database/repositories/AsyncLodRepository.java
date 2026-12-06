@@ -66,6 +66,11 @@ public class AsyncLodRepository extends LodRepository
         return this.queueTask(() -> this.lodExists(worldId, sectionX, sectionZ));
     }
 
+    public CompletableFuture<Boolean> lodExistsInAreaAsync(UUID worldId,int minX,int minZ,int maxX,int maxZ)
+    {
+        return this.queueTask(()->this.lodExistsInArea(worldId,minX,minZ,maxX,maxZ));
+    }
+
     public CompletableFuture<Boolean> deleteLodAsync(UUID worldId, int sectionX, int sectionZ)
     {
         return this.queueTask(() -> this.deleteLod(worldId, sectionX, sectionZ));

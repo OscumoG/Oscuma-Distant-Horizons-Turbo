@@ -27,6 +27,7 @@ import no.jckf.dhsupport.core.message.plugin.FullDataChunkMessage;
 import no.jckf.dhsupport.core.message.plugin.FullDataSourceRequestMessage;
 import no.jckf.dhsupport.core.message.plugin.FullDataSourceResponseMessage;
 import no.jckf.dhsupport.core.world.WorldInterface;
+import oscuma.dhturbo.TurboSectionService;
 
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,15 +53,6 @@ public class LodHandler
         this.pluginMessageHandler.getEventBus().registerHandler(FullDataSourceRequestMessage.class, (requestMessage) -> {
             //this.dhSupport.info("LOD request for " + requestMessage.getPosition().getX() + " " + requestMessage.getPosition().getZ());
 
-            if (requestMessage.getPosition().getDetailLevel() != 6) {
-                ExceptionMessage exceptionMessage = new ExceptionMessage();
-                exceptionMessage.isResponseTo(requestMessage);
-                exceptionMessage.setTypeId(ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING);
-                exceptionMessage.setMessage("Only detail level 6 is supported");
-                this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
-                return;
-            }
-
             Configuration dhsConfig = this.dhSupport.getConfig();
 
             WorldInterface world = this.dhSupport.getWorldInterfaceByLevelKey(requestMessage.getWorldName());
@@ -77,6 +69,17 @@ public class LodHandler
             UUID worldUuid = world.getId();
 
             Configuration config = world.getConfig();
+            int detail=requestMessage.getPosition().getDetailLevel();
+            boolean coarse=detail>6&&detail<=8&&config.getBool(TurboSectionService.ENABLED,false)
+                &&config.getBool("turbo_coarse_lods",true);
+            if(detail!=6&&!coarse){
+                ExceptionMessage exceptionMessage=new ExceptionMessage();
+                exceptionMessage.isResponseTo(requestMessage);
+                exceptionMessage.setTypeId(ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING);
+                exceptionMessage.setMessage("Request child sections");
+                this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(),exceptionMessage);
+                return;
+            }
             Configuration playerConfig = this.dhSupport.getPlayerConfiguration(requestMessage.getSender(), worldUuid);
 
             if (playerConfig == null) {
@@ -101,16 +104,16 @@ public class LodHandler
 
             String builderType = config.getString(DhsConfig.BUILDER_TYPE);
 
-            if (builderType.equalsIgnoreCase("none") && !this.dhSupport.getLodRepository().lodExists(worldUuid, position.getX(), position.getZ())) {
+            if (builderType.equalsIgnoreCase("none") && (coarse || !this.dhSupport.getLodRepository().lodExists(worldUuid, position.getX(), position.getZ()))) {
                 ExceptionMessage exceptionMessage = new ExceptionMessage();
                 exceptionMessage.isResponseTo(requestMessage);
-                exceptionMessage.setTypeId(ExceptionMessage.TYPE_REQUEST_REJECTED);
+                exceptionMessage.setTypeId(coarse?ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING:ExceptionMessage.TYPE_REQUEST_REJECTED);
                 exceptionMessage.setMessage("Server has disabled LOD builder");
                 this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
                 return;
             }
 
-            if (this.dhSupport.isPaused() && !this.dhSupport.getLodRepository().lodExists(worldUuid, position.getX(), position.getZ())) {
+            if (this.dhSupport.isPaused() && (coarse || !this.dhSupport.getLodRepository().lodExists(worldUuid, position.getX(), position.getZ()))) {
                 ExceptionMessage exceptionMessage = new ExceptionMessage();
                 exceptionMessage.isResponseTo(requestMessage);
                 exceptionMessage.setTypeId(ExceptionMessage.TYPE_REQUEST_REJECTED);
@@ -205,12 +208,14 @@ public class LodHandler
                     Throwable cause=exception;
                     while(cause instanceof java.util.concurrent.CompletionException&&cause.getCause()!=null)cause=cause.getCause();
                     boolean retryable=cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException;
-                    if(!retryable)cause.printStackTrace();
+                    boolean split=cause instanceof TurboSectionService.SplitRequired;
+                    if(!retryable&&!split)cause.printStackTrace();
 
                     ExceptionMessage exceptionMessage = new ExceptionMessage();
                     exceptionMessage.isResponseTo(requestMessage);
-                    exceptionMessage.setTypeId(retryable?ExceptionMessage.TYPE_RATE_LIMITED:ExceptionMessage.TYPE_REQUEST_REJECTED);
-                    exceptionMessage.setMessage(retryable?"Turbo temporarily busy; retry later":"Internal error");
+                    exceptionMessage.setTypeId(split?ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING:
+                        retryable?ExceptionMessage.TYPE_RATE_LIMITED:ExceptionMessage.TYPE_REQUEST_REJECTED);
+                    exceptionMessage.setMessage(split?cause.getMessage():retryable?"Turbo temporarily busy; retry later":"Internal error");
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
 
                     return null;

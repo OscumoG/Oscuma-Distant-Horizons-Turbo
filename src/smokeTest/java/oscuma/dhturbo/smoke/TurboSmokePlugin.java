@@ -116,12 +116,30 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         }
 
         if(dh.getWorldInterface(id).getConfig().getBool("turbo_structures",false))testStructures(world,id,dh,plugin,folder,height);
+        else if(!"replay".equalsIgnoreCase(dh.getWorldInterface(id).getConfig().getString("turbo_vegetation","approximate")))
+            testCoarse(world,id,dh,plugin,folder,height);
 
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
         // Pin a single deliberately generated chunk. Its neighbors may be PARTIAL or NOT_GENERATED.
         // A mixed request must not complete them just to get LOD data.
         pinGenerated(world,SX*4,SZ*4);
+        if(!dh.getWorldInterface(id).getConfig().getBool("turbo_structures",false)&&
+            !"replay".equalsIgnoreCase(dh.getWorldInterface(id).getConfig().getString("turbo_vegetation","approximate"))){
+            dh.touchLod(id,SX*64,SZ*64,"smoke invalidate ancestors");
+            for(int detail=7;detail<=8;detail++){
+                int scale=1<<(detail-6);
+                try{
+                    await(dh.getLod(id,position(detail,Math.floorDiv(SX,scale),Math.floorDiv(SZ,scale))));
+                    throw new IllegalStateException("Coarse prediction overwrote completed terrain");
+                }catch(ExecutionException expected){
+                    Throwable cause=expected.getCause();
+                    while(cause instanceof CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                    require(cause instanceof oscuma.dhturbo.TurboSectionService.SplitRequired,"Wrong coarse fallback "+cause);
+                }
+            }
+            getLogger().info("SMOKE_COARSE_SPLIT completed_chunk=true");
+        }
         // Set a uniquely identifiable marker on the region owner, then invalidate the previously cached approximation.
         var marked=new CompletableFuture<Void>();
         getServer().getRegionScheduler().execute(this,world,SX*4,SZ*4,()->{
@@ -170,6 +188,27 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
         assertRegionAbsent(folder,NX,NZ);
         getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true",realGenerationMs,realLodMs));
+    }
+
+    private void testCoarse(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
+        for(int detail=7;detail<=8;detail++){
+            int scale=1<<(detail-6),sx=Math.floorDiv(SX,scale),sz=Math.floorDiv(SZ,scale);
+            for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
+                state(world,sx*scale+x,sz*scale+z,ChunkGenerationState.NOT_GENERATED);
+                assertRegionAbsent(folder,sx*scale+x,sz*scale+z);
+            }
+            var pos=position(detail,sx,sz);
+            var model=await(dh.getLod(id,pos));
+            require(model.getDetailLevel()==detail,"Wrong coarse metadata");
+            require(all(decode(plugin,model,height,true).steps(),GenerationStep.SURFACE.value),"Coarse data must be synthetic");
+            require(Arrays.equals(model.getData(),await(dh.getLod(id,pos)).getData()),"Coarse memory cache mismatch");
+            for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
+                state(world,sx*scale+x,sz*scale+z,ChunkGenerationState.NOT_GENERATED);
+                assertRegionAbsent(folder,sx*scale+x,sz*scale+z);
+                require(!await(dh.getLodRepository().lodExistsAsync(id,sx*scale+x,sz*scale+z)),"Coarse wrote leaf database");
+            }
+            getLogger().info("SMOKE_COARSE detail="+detail+" width="+(64*scale)+" columns=4096");
+        }
     }
 
     private void concurrentSynthetic(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
@@ -285,7 +324,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
     private record Decoded(byte[] steps,List<String> mappings,byte[] raw){}
     private static Decoded decode(DhSupportBukkitPlugin plugin,LodModel model,int height,boolean strict) throws Exception {
         try(var in=new DataInputStream(new ByteArrayInputStream(model.getData()))){
-            long pos=in.readLong();require((pos&255)==6,"Wrong section detail");
+            long pos=in.readLong();require((pos&255)==model.getDetailLevel(),"Wrong section detail");
             require(((int)(pos>>8)<<4>>4)==model.getX(),"Wrong section X");
             require(((int)(pos>>36)<<4>>4)==model.getZ(),"Wrong section Z");
             in.readInt();
@@ -364,7 +403,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             require(paths.noneMatch(p->p.getFileName().toString().equals(file)&&p.getParent().getFileName().toString().equals("region")),"Unexpected region file "+file);
         }
     }
-    private static SectionPosition position(int x,int z){var p=new SectionPosition();p.setDetailLevel(6);p.setX(x);p.setZ(z);return p;}
+    private static SectionPosition position(int x,int z){return position(6,x,z);}
+    private static SectionPosition position(int detail,int x,int z){var p=new SectionPosition();p.setDetailLevel(detail);p.setX(x);p.setZ(z);return p;}
     private static boolean all(byte[] data,int value){for(byte b:data)if(Byte.toUnsignedInt(b)!=value)return false;return true;}
     private static double ms(long start){return (System.nanoTime()-start)/1e6;}
     private static <T>T await(CompletableFuture<T> f)throws Exception{return f.get(120,TimeUnit.SECONDS);}
