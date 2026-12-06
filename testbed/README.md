@@ -84,3 +84,33 @@ Both are gitignored. Delete `testbed/run` for a fresh world and fresh configs.
 
 - Client, `testbed/run/client/logs/latest.log`: `Level init received for [...]: server key [...], level key [...]`
 - Server console: `dhs status` shows DH players and generation speed.
+
+## Cold LOD comparison
+
+The smoke runner can exercise both the legacy DHS workflow and Turbo through
+the same request entry point. Run the two modes sequentially with the same
+Java settings, candidate, bootstrap server and disposable world inputs:
+
+```bash
+for mode in legacy turbo; do
+  python3 scripts/run-folia-smoke.py --server "$SERVER_JAR" --plugin "$PLUGIN_JAR" \
+    --probe "$PROBE_JAR" --config src/main/resources/config.yml --work "$WORK/$mode" \
+    --benchmark "$mode" --concurrency 4 --sections 16
+done
+```
+
+Add `--dimensions` to measure each standard dimension or repeat `--datapack`
+with ZIPs in load order and `--worldgen-plugin` with JAR copies to exercise
+staging world generation. Supply the same inputs to both runs. The benchmark
+uses a fresh seed-9172317 loopback world, one untimed warm-up section per
+dimension, and distinct cold sections for the timed requests. Legacy mode
+generates real chunks in that disposable world. Turbo checks that the
+requested chunks remain absent and that their LODs stay out of the
+authoritative SQLite table.
+
+Each `benchmark.json` records the input hashes, request throughput and
+latency, process CPU time, sampled heap, sampled global MSPT, LOD payload
+sizes and the persisted area of interest after shutdown. The controlled
+comparison disables Turbo admission limits. Use the separate `--pressure`
+probe to exercise pause and recovery, and measure player-region MSPT and
+network latency separately with clients connected to a staging server.

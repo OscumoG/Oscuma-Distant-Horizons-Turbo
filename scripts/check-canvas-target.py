@@ -22,11 +22,10 @@ def validate_runtime(identity, logs):
             or identity.get("official_build") != (1045 if source == "official" else None)
             or not re.fullmatch(r"[0-9a-f]{64}", identity.get("sha256", ""))):
         raise ValueError("Invalid pinned Canvas distribution identity")
-    allowed = {expected}
-    # CI builds a detached checkout: Canvas 26.3 can print HEAD@ before the short SHA.
-    # This spelling is only allowed for the explicitly reconstructed distribution.
-    if source == "reconstructed":
-        allowed.add("26.3-DEV-HEAD@8f1bc5c")
+    # Canvas's bootstrap banner retains the detached checkout marker for both
+    # Jenkins and local builds. Keep the build number and commit pinned in either spelling.
+    prefix, commit = expected.rsplit("-", 1)
+    allowed = {expected, f"{prefix}-HEAD@{commit}"}
     versions = []
     for raw in logs.splitlines():
         match = BANNER.match(ANSI.sub("", raw))

@@ -54,15 +54,16 @@ class ValidationProbeTest(unittest.TestCase):
             self.assertEqual([version], canvas.validate_runtime(identity("reconstructed"), banner(version)))
 
     def test_official_banner(self):
-        self.assertEqual(["26.3-1045-8f1bc5c"], canvas.validate_runtime(
-            identity("official"), banner("26.3-1045-8f1bc5c")))
+        for version in ["26.3-1045-8f1bc5c", "26.3-1045-HEAD@8f1bc5c"]:
+            self.assertEqual([version], canvas.validate_runtime(identity("official"), banner(version)))
 
     def test_wrong_or_missing_runtime_rejected(self):
         for version in ["26.3-DEV-HEAD@deadbee", "26.3-DEV-HEAD@8f1bc5cX", "26.3-1045-8f1bc5c"]:
             with self.subTest(version=version), self.assertRaises(ValueError):
                 canvas.validate_runtime(identity("reconstructed"), banner(version))
-        with self.assertRaises(ValueError):
-            canvas.validate_runtime(identity("official"), banner("26.3-DEV-HEAD@8f1bc5c"))
+        for version in ["26.3-DEV-HEAD@8f1bc5c", "26.3-1044-HEAD@8f1bc5c", "26.3-1045-HEAD@deadbee"]:
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                canvas.validate_runtime(identity("official"), banner(version))
         with self.assertRaises(ValueError):
             canvas.validate_runtime(identity("reconstructed"), "expected 26.3-DEV-8f1bc5c")
         with self.assertRaises(ValueError):

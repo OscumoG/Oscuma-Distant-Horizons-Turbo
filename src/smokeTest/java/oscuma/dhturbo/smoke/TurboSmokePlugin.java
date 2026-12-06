@@ -52,11 +52,18 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 int minY=world.getMinHeight(),maxY=world.getMaxHeight();
                 Path folder=world.getWorldFolder().toPath();
                 require(dh.getWorldInterface(id)!=null,"World not registered");
-                require(dh.getWorldInterface(id).getConfig().getBool("turbo_enabled",false),"Turbo disabled");
+                String benchmark=System.getProperty("oscuma.turbo.benchmark");
+                if(benchmark==null)require(dh.getWorldInterface(id).getConfig().getBool("turbo_enabled",false),"Turbo disabled");
                 getLogger().info("SMOKE_SERVER "+getServer().getVersion()+" / "+getServer().getMinecraftVersion());
                 getServer().getAsyncScheduler().runNow(this,async->{
                     try {
-                        if(System.getProperty("oscuma.turbo.cache_phase")!=null)
+                        if(benchmark!=null){
+                            TurboBenchmarkSmoke.run(this,plugin,dh,world,benchmark);
+                            if(Boolean.getBoolean("oscuma.turbo.dimensions")){
+                                TurboBenchmarkSmoke.run(this,plugin,dh,nether,benchmark);
+                                TurboBenchmarkSmoke.run(this,plugin,dh,end,benchmark);
+                            }
+                        }else if(System.getProperty("oscuma.turbo.cache_phase")!=null)
                             TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));
                         else if(Boolean.getBoolean("oscuma.turbo.pressure"))TurboPressureSmoke.run(this,dh,world);
                         else if(Boolean.getBoolean("oscuma.turbo.legacy"))runLegacyTest(world,id,dh,plugin,folder,minY,maxY);
@@ -630,7 +637,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         }
         throw new IllegalStateException("Chunk states never stabilized: "+last);
     }
-    private static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
+    static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
         for(var value:chunkStates(world,sx,sz))require(value==expected,"Chunk status changed: "+value+" expected "+expected);
     }
     private static void assertRegionAbsent(Path folder,int sx,int sz)throws IOException{
@@ -639,7 +646,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             require(paths.noneMatch(p->p.getFileName().toString().equals(file)&&p.getParent().getFileName().toString().equals("region")),"Unexpected region file "+file);
         }
     }
-    private static SectionPosition position(int x,int z){return position(6,x,z);}
+    static SectionPosition position(int x,int z){return position(6,x,z);}
     private static SectionPosition position(int detail,int x,int z){var p=new SectionPosition();p.setDetailLevel(detail);p.setX(x);p.setZ(z);return p;}
     private static boolean all(byte[] data,int value){for(byte b:data)if(Byte.toUnsignedInt(b)!=value)return false;return true;}
     private static double ms(long start){return (System.nanoTime()-start)/1e6;}
@@ -657,6 +664,13 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         }
         throw new AssertionError("Unreachable LOD retry");
     }
-    private static <T>T await(CompletableFuture<T> f)throws Exception{return f.get(120,TimeUnit.SECONDS);}
-    private static void require(boolean ok,String message){if(!ok)throw new IllegalStateException(message);}
+    static <T>T await(CompletableFuture<T> f)throws Exception{return f.get(120,TimeUnit.SECONDS);}
+    static void require(boolean ok,String message){if(!ok)throw new IllegalStateException(message);}
+
+    static void verifyBenchmarkLod(DhSupportBukkitPlugin plugin,LodModel lod,int height,boolean turbo)throws Exception{
+        require(lod!=null,"Missing benchmark LOD");
+        var steps=decode(plugin,lod,height,turbo).steps();
+        int expected=turbo?GenerationStep.SURFACE.value:GenerationStep.LIGHT.value;
+        require(all(steps,expected),"Benchmark returned the wrong generation step");
+    }
 }
