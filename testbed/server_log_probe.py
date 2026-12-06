@@ -5,7 +5,7 @@ import pathlib
 import re
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
-SUSPECT = re.compile(r"Exception|ERROR\]|SEVERE\]|Cannot invoke|\bError\b")
+SUSPECT = re.compile(r"Exception|ERROR\]|SEVERE\]|Cannot invoke|\b\w*Error\b")
 EXPECTED = re.compile(
     r"^\[\d{2}:\d{2}:\d{2} INFO\]: \[DHS\] \[DEBUG\] LOD refresh deferred: "
     r"(?:CancellationException|RejectedExecutionException)$"
