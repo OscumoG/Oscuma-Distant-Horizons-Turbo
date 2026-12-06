@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Start a loopback-only disposable Folia instance; never point this at a production server."""
 import argparse
+import json
+import zipfile
 import pathlib
 import queue
 import shutil
@@ -18,7 +20,7 @@ p.add_argument("--vegetation", choices=["off","approximate","replay"],default="a
 p.add_argument("--structures",action="store_true")
 p.add_argument("--dimensions",action="store_true")
 p.add_argument("--pressure",action="store_true")
-p.add_argument("--cache",action="store_true",help="Verify cache reuse across two actual server processes")
+p.add_argument("--cache",action="store_true",help="Verify restart reuse and same-pack content invalidation")
 p.add_argument("--server-cache",type=pathlib.Path,help="Reuse checksum-verified Paperclip vanilla downloads")
 p.add_argument("--port",type=int,default=25581)
 a = p.parse_args()
@@ -52,7 +54,7 @@ config += "\ngenerate_new_chunks: false\ncheck_for_updates: false\n"
     "spawn-protection=0\nallow-nether=" + str(a.dimensions).lower() + "\nmax-players=1\n"
 )
 def run(phase=None):
-    log = work / ("smoke-restart-console.log" if phase == "read" else "smoke-console.log")
+    log = work / ("smoke-"+phase+"-console.log" if phase else "smoke-console.log")
     flags = ["-Doscuma.turbo.smoke=true", "-Doscuma.turbo.dimensions="+str(a.dimensions).lower(),
              "-Doscuma.turbo.pressure="+str(a.pressure).lower()]
     if phase: flags.append("-Doscuma.turbo.cache_phase="+phase)
@@ -93,9 +95,32 @@ def run(phase=None):
     if result is not True or proc.returncode != 0:
         raise SystemExit("Folia smoke failed or timed out; see "+str(log))
 
+def datapack_format():
+    # Use the running server's own version metadata from Paperclip's patched/vanilla jars.
+    for archive in list((work / "versions").rglob("*.jar")) + list((work / "cache").glob("*.jar")):
+        try:
+            with zipfile.ZipFile(archive) as jar:
+                metadata = json.loads(jar.read("version.json"))
+                pack = metadata["pack_version"]
+                if "data_major" in pack: return pack["data_major"]
+                if "data" in pack: return pack["data"]
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            continue
+    raise SystemExit("Cannot read datapack format from the running server's version metadata")
+
 if a.cache:
     run("write")
     run("read")
+    pack = work / "oscuma-turbo-smoke" / "datapacks" / "oscuma-cache-identity"
+    function = pack / "data" / "oscuma_probe" / "function" / "cache_identity.mcfunction"
+    function.parent.mkdir(parents=True)
+    version = datapack_format()
+    (pack / "pack.mcmeta").write_text(json.dumps({"pack":{"description":"Turbo cache identity fixture",
+        "pack_format":version,"min_format":version,"max_format":version}}),encoding="utf-8")
+    function.write_text("say oscuma-cache-identity-A\n",encoding="utf-8")
+    run("pack-write")
+    function.write_text("say oscuma-cache-identity-B\n",encoding="utf-8")
+    run("pack-change")
 else:
     run()
 # The second section was never deliberately generated. Check disk after clean shutdown too.
@@ -107,3 +132,4 @@ if a.cache:
     if any(f.parent.name == "region" for f in world.rglob("r.875.-875.mca")):
         raise SystemExit("Persistent synthetic cache generated a region file")
     print("SMOKE_CACHE_TWO_PROCESSES_PASS no_generated_region=true",flush=True)
+    print("SMOKE_CACHE_DATAPACK_CONTENT_PASS same_pack_id=true",flush=True)

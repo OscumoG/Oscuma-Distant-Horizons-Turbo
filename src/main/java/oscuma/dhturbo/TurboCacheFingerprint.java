@@ -91,7 +91,7 @@ public final class TurboCacheFingerprint {
             if(failure!=null)throw failure;
             try{
                 var hash=new Hash();
-                hash.text("Oscuma synthetic generation fingerprint v1");
+                hash.text("Oscuma synthetic generation fingerprint v2");
                 hash.text(codeHash(TurboCacheFingerprint.class,hash));
                 hash.text(codeHash(NoiseBasedChunkGenerator.class,hash));
                 hash.number(options.size());
@@ -122,17 +122,27 @@ public final class TurboCacheFingerprint {
                     }
                 }
 
-                // Hash the selected resources after pack precedence, including server data beyond registry codecs.
-                // This intentionally invalidates conservatively when an active datapack changes unrelated data.
+                // Minecraft rejects an empty resource path. Enumerate concrete server-data roots.
+                // Registry codecs and resolved tags above cover effective registry state; resource stacks
+                // additionally preserve content and pack precedence, including overridden tag/structure files.
                 var packs=resources.listPacks().toList();hash.number(packs.size());
                 for(var pack:packs)hash.text(pack.packId());
-                var active=new TreeMap<String,net.minecraft.server.packs.resources.Resource>();
-                resources.listResources("",id->true).forEach((id,resource)->active.put(id.toString(),resource));
-                if(active.size()>100_000)throw new IOException("Too many datapack resources for persistent Turbo cache");
+                var active=new TreeMap<String,List<net.minecraft.server.packs.resources.Resource>>();
+                for(String prefix:List.of("worldgen","dimension","dimension_type","structure","tags",
+                        "function","loot_table","predicate","item_modifier","trial_spawner")){
+                    hash.check();
+                    resources.listResourceStacks(prefix,id->true).forEach((id,stack)->active.put(id.toString(),List.copyOf(stack)));
+                    if(active.size()>100_000)throw new IOException("Too many datapack resources for persistent Turbo cache");
+                }
                 hash.number(active.size());
+                int resourceCount=0;
                 for(var entry:active.entrySet()){
-                    hash.check();hash.text(entry.getKey());hash.text(entry.getValue().sourcePackId());
-                    try(InputStream stream=entry.getValue().open()){hash.text(hash.stream(stream,16L*1024*1024));}
+                    hash.check();hash.text(entry.getKey());hash.number(entry.getValue().size());
+                    for(var resource:entry.getValue()){
+                        if(++resourceCount>100_000)throw new IOException("Too many datapack stack entries");
+                        hash.text(resource.sourcePackId());
+                        try(InputStream stream=resource.open()){hash.text(hash.stream(stream,16L*1024*1024));}
+                    }
                 }
 
                 // Generated overrides and templates installed in memory can supersede datapack NBT. Hash effective

@@ -11,20 +11,33 @@ import java.security.MessageDigest;
 import java.util.HexFormat;
 import java.util.concurrent.*;
 
-/** Persistence across TWO actual server processes, followed by invalidation and a settings identity change. */
+/** Persistence across actual server processes, including a same-pack content change. */
 public final class TurboCacheSmoke {
     private static final int X=7000,Z=-7000;
     private TurboCacheSmoke() {}
 
     public static void run(JavaPlugin owner,DhSupport dh,World world,String phase) throws Exception {
-        require(Boolean.getBoolean("oscuma.turbo.smoke")&&("write".equals(phase)||"read".equals(phase)),"Missing cache smoke phase");
+        require(Boolean.getBoolean("oscuma.turbo.smoke")&&java.util.Set.of("write","read","pack-write","pack-change").contains(phase),"Missing cache smoke phase");
         require(dh.getWorldInterface(world.getUID()).getConfig().getBool("turbo_disk_cache",false),"Disk cache test is disabled");
         absent(world);
         var model=dh.getLod(world.getUID(),position()).get(120,TimeUnit.SECONDS);
         String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(model.getData()));
         var proof=world.getWorldFolder().toPath().getParent().resolve("cache-probe.expected");
         var stats=dh.getTurboDiskCacheStats();
-        if("write".equals(phase)){
+        if(phase.startsWith("pack-")){
+            // Confirm the resource is loaded, not merely present on disk. Its identity and pack ID stay fixed
+            // between runs; only its content changes. An empty-prefix listing would miss this regression.
+            var manager=((org.bukkit.craftbukkit.CraftWorld)world).getHandle().getServer().getResourceManager();
+            var resource=manager.getResource(net.minecraft.resources.Identifier.fromNamespaceAndPath(
+                "oscuma_probe","function/cache_identity.mcfunction")).orElseThrow();
+            String expected="pack-write".equals(phase)?"say oscuma-cache-identity-A":"say oscuma-cache-identity-B";
+            try(var stream=resource.open()){
+                require(new String(stream.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8).trim().equals(expected),
+                    "Cache identity fixture resource not active");
+            }
+            require(stats.hits()==0&&stats.writes()==1,"Changed datapack content reused cache identity: "+stats);
+            owner.getLogger().info("SMOKE_CACHE_DATAPACK phase="+phase+" pack="+resource.sourcePackId()+" miss=true");
+        }else if("write".equals(phase)){
             require(stats.writes()>0&&stats.entries()>0,"Initial synthetic section was not persisted: "+stats);
             Files.writeString(proof,hash);
             owner.getLogger().info("SMOKE_CACHE_WRITE persisted=true entries="+stats.entries()+" bytes="+stats.bytes());

@@ -71,7 +71,7 @@ With defaults, measured MSPT at 40 reduces new-work concurrency and at 50 pauses
 
 Memory caching is bounded to 256 sections, 32 MiB and five minutes, with deduplication and a bounded pending queue. Cache keys include detail; a leaf change invalidates its detail-7 and detail-8 ancestors. Coarse predictions are memory-only and never enter the original database. Recently served sections are tracked separately for bounded live refreshes.
 
-Optional disk caching is stored in `plugins/DHSupport/turbo-cache`, **separate from `data.sqlite`**. Only entirely absent sections are eligible. Before and after a disk hit, all sixteen chunks must still be `NOT_GENERATED`. Checksummed files are written by atomic rename, bounded by entries, bytes and TTL, and keyed by world/coordinates plus a conservative generation fingerprint. That fingerprint includes active registries/tags/resources/templates, effective settings/salts, seed, dimension, materials and plugin/server code. Fingerprinting and filesystem work run on workers. An unavailable identity or cache falls back to memory.
+Optional disk caching is stored in `plugins/DHSupport/turbo-cache`, **separate from `data.sqlite`**. Only entirely absent sections are eligible. Before and after a disk hit, all sixteen chunks must still be `NOT_GENERATED`. Checksummed files are written by atomic rename, bounded by entries, bytes and TTL, and keyed by world/coordinates plus a conservative generation fingerprint. That fingerprint includes active registries and tags, concrete world-generation/data-resource stacks in pack order, effective templates, settings/salts, seed, dimension, materials and plugin/server code. Fingerprinting and filesystem work run on workers. An unavailable identity or cache falls back to memory.
 
 Fingerprinting is memoized until context reload. Plugins that mutate registries or templates in memory without a resource-reload event are outside this contract; refresh Turbo after such an integration changes generation inputs.
 
@@ -97,7 +97,7 @@ The candidate is under `build/libs/26.3/`. The smoke probe under `build/smoke/` 
 - Original DH 3.4.0 JAR codecs: messages in both directions and all 4096 columns through its actual V1/XZ reader.
 - Folia terrain/real-replacement probes in three dimensions; focal native-tree and structure regressions.
 - Measured server tick overload, cached delivery, cold rejection and recovery.
-- Persistent cache reuse across **two actual server processes**, followed by invalidation and a changed-settings identity.
+- Persistent cache reuse across actual server processes, followed by invalidation, changed settings and a same-pack content change.
 - A real unmodified Fabric/DH client under Xvfb/Mesa, correlating network responses with the same distant sections in the client's SQLite database in Overworld, Nether and End. Captures and logs are retained; a populated database alone does not establish visual fidelity of every model.
 
 See [the testbed instructions](testbed/README.md), [protocol evidence](testbed/PROTOCOL-3.4.md) and [the historical validation record](docs/validation-history-0.1.md). Local/CI throughput numbers describe their specific fixtures and hardware; they are not a controlled production speedup claim.
