@@ -45,6 +45,10 @@ public class LodModel extends Model
 
     // Transient transport metadata; the legacy SQL table remains detail-6 only.
     protected int detailLevel = 6;
+    // Worker-owned output, including disk hints. Never serialized in legacy SQLite.
+    private boolean turboTransient;
+    public LodModel setTurboTransient(boolean value){this.turboTransient=value;return this;}
+    public boolean isTurboTransient(){return this.turboTransient;}
 
     public LodModel setDetailLevel(int detailLevel) { this.detailLevel=detailLevel; return this; }
     public int getDetailLevel() { return this.detailLevel; }

@@ -96,6 +96,23 @@ public final class TurboSectionService implements AutoCloseable {
             queue.invalidate(new Key(id,detail,Math.floorDiv(blockX,1<<detail),Math.floorDiv(blockZ,1<<detail)));
         TurboDiskCache cache=disk;if(cache!=null)cache.invalidate(id,x,z);
     }
+    /** Existing full loads also replace prior predictions, without cancelling their own snapshot reads. */
+    public boolean onCompletedChunkLoaded(UUID id,int blockX,int blockZ){
+        if(!worlds.containsKey(id))return false;
+        int cx=Math.floorDiv(blockX,16),cz=Math.floorDiv(blockZ,16);
+        int bit=1<<(Math.floorMod(cx,4)*4+Math.floorMod(cz,4));
+        boolean refresh=false;
+        for(int detail=6;detail<=8;detail++){
+            var key=new Key(id,detail,Math.floorDiv(blockX,1<<detail),Math.floorDiv(blockZ,1<<detail));
+            refresh|=queue.invalidatePrediction(key,detail==6?bit:1);
+        }
+        if(refresh){
+            TurboDiskCache cache=disk;
+            if(cache!=null)cache.invalidate(id,Math.floorDiv(blockX,64),Math.floorDiv(blockZ,64));
+        }
+        return refresh;
+    }
+
     public boolean wasRecentlyBuilt(UUID id,int sectionX,int sectionZ){
         if(!worlds.containsKey(id))return false;
         for(int detail=6;detail<=8;detail++){
@@ -149,7 +166,13 @@ public final class TurboSectionService implements AutoCloseable {
         int cx0=Math.floorDiv(minX,16),cz0=Math.floorDiv(minZ,16);
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)states.add(context.world().getChunkGenerationStateAsync(cx0+x,cz0+z));
         await(CompletableFuture.allOf(states.toArray(CompletableFuture[]::new)));
-        for(var state:states)TurboChunkPolicy.requireSupported(state.join());
+        int realMask=0;
+        for(int i=0;i<states.size();i++){
+            var state=states.get(i).join();
+            TurboChunkPolicy.requireSupported(state);
+            if(state==ChunkGenerationState.GENERATED)realMask|=1<<i;
+        }
+        queue.recordSources(key,realMask);
         boolean fullyAbsent=states.stream().allMatch(state->TurboChunkPolicy.diskEligible(state.join()));
         TurboDiskCache cache=null;TurboDiskCache.Ticket ticket=null;
         if(fullyAbsent&&context.fingerprint()!=null&&!context.cacheFailed().get()){
@@ -162,7 +185,7 @@ public final class TurboSectionService implements AutoCloseable {
                     if(hit.isPresent()&&hit.get().version()==LodModel.VERSION){
                         checkAbsent(context,key,cx0,cz0);
                         var value=hit.get();
-                        return LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(value.version())
+                        return LodModel.create().setTurboTransient(true).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(value.version())
                                 .setTimestamp(value.timestamp()).setData(value.data()).setBeacons(value.beacons());
                     }
                 }
@@ -184,25 +207,38 @@ public final class TurboSectionService implements AutoCloseable {
             for(int i=0;i<16;i++)results[i]=snapshots[i].chunk()==null?new HybridLodBuilder.Absent():present(view,snapshots[i],context.minY(),context.maxY());
             lod=new HybridLodBuilder().build(view,pos,context.maxY()-context.minY(),(x,z)->results[(x-Math.floorDiv(minX,16))*4+z-Math.floorDiv(minZ,16)],engine);
         }
-        // A chunk may have appeared since the initial query. Refuse to publish a stale approximation.
-        var recheck=new ArrayList<CompletableFuture<ChunkGenerationState>>();
-        for(var s:snapshots)if(s.chunk()==null)recheck.add(context.world().getChunkGenerationStateAsync(s.x(),s.z()));
-        await(CompletableFuture.allOf(recheck.toArray(CompletableFuture[]::new)));
-        for(var state:recheck)if(!TurboChunkPolicy.canPredict(state.join()))throw new CancellationException("Chunk generation state changed");
-        if(worlds.get(key.world())!=context)throw new CancellationException("World changed");
         Encoder data=new Encoder(8192);lod.encode(data);
         Encoder beacons=new Encoder(16+lod.getBeacons().size()*16);beacons.writeCollection(lod.getBeacons());
+        // Compression can race external generation or a full chunk's unload/save transition.
+        // Recheck every source category as late as possible; never publish an inconsistent mix.
+        boolean stillAbsent=checkSnapshotSources(context,key,snapshots);
         dh.getGenerationTracker().ping();
         // Synthetic/mixed output never enters the authoritative legacy SQLite database.
-        LodModel model=LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
+        LodModel model=LodModel.create().setTurboTransient(true).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
                 .setTimestamp((int)(System.currentTimeMillis()/1000)).setData(data.toByteArray()).setBeacons(beacons.toByteArray());
-        if(fullyAbsent&&cache!=null&&ticket!=null){
+        if(fullyAbsent&&stillAbsent&&cache!=null&&ticket!=null){
             cache.write(ticket,new TurboDiskCache.Entry(model.getVersion(),model.getTimestamp(),model.getData(),model.getBeacons()));
             // Disk I/O can race real generation too; do not publish a stale cached or newly built approximation.
             checkAbsent(context,key,cx0,cz0);
         }
         return model;
     }
+    private boolean checkSnapshotSources(Context context,Key key,Snapshot[] snapshots){
+        var recheck=new ArrayList<CompletableFuture<ChunkGenerationState>>(snapshots.length);
+        for(var snapshot:snapshots)
+            recheck.add(context.world().getChunkGenerationStateAsync(snapshot.x(),snapshot.z()));
+        await(CompletableFuture.allOf(recheck.toArray(CompletableFuture[]::new)));
+        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+        boolean absent=true;
+        for(int i=0;i<snapshots.length;i++){
+            var state=recheck.get(i).join();
+            if(!TurboChunkPolicy.matchesSnapshot(state,snapshots[i].chunk()!=null))
+                throw new CancellationException("Chunk generation state changed");
+            absent&=TurboChunkPolicy.diskEligible(state);
+        }
+        return absent;
+    }
+
     /** Direct coarse predictions never replace existing leaf data and are not persisted. */
     private LodModel buildCoarse(Key key,Context context,BukkitWorldInterface root){
         if(!root.getConfig().getBool("turbo_coarse_lods",true)
@@ -219,6 +255,7 @@ public final class TurboSectionService implements AutoCloseable {
                 (bx>=(long)cx-radius&&bz>=(long)cz-radius&&bx+width-1<=(long)cx+radius&&bz+width-1<=(long)cz+radius);
         }));
         if(!inside)throw new SplitRequired("Coarse section crosses the world border");
+        queue.recordSources(key,0);
         checkCoarseSources(key,context,minX,minZ,width);
         var view=(BukkitWorldInterface)root.newInstance();
         SectionPosition pos=new SectionPosition();pos.setDetailLevel(key.detail());pos.setX(key.x());pos.setZ(key.z());
@@ -229,7 +266,7 @@ public final class TurboSectionService implements AutoCloseable {
         checkCoarseSources(key,context,minX,minZ,width);
         if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
         dh.getGenerationTracker().ping();
-        return LodModel.create().setWorldId(key.world()).setX(key.x()).setZ(key.z()).setDetailLevel(key.detail())
+        return LodModel.create().setTurboTransient(true).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setDetailLevel(key.detail())
             .setVersion(LodModel.VERSION).setTimestamp((int)(System.currentTimeMillis()/1000))
             .setData(data.toByteArray()).setBeacons(new byte[4]);
     }
@@ -279,9 +316,9 @@ public final class TurboSectionService implements AutoCloseable {
         // Use a temporary visual prediction instead, never load or persist the incomplete chunk.
         if(TurboChunkPolicy.canPredict(state))return new Snapshot(x,z,null);
         var capture=c.world().getChunkAtAsync(x,z,false).thenCompose(chunk->{
-            if(chunk==null)return CompletableFuture.failedFuture(new IllegalStateException("Existing chunk unavailable"));
+            if(chunk==null)return CompletableFuture.failedFuture(new CancellationException("Existing chunk unavailable"));
             return dh.getScheduler().runOnRegionThread(c.worldId(),x*16,z*16,()->{
-                if(!chunk.isLoaded())throw new IllegalStateException("Chunk unloaded before snapshot");
+                if(!chunk.isLoaded())throw new CancellationException("Chunk unloaded before snapshot");
                 return chunk.getChunkSnapshot(true,true,false);
             });
         });

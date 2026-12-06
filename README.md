@@ -1,6 +1,6 @@
 # Oscuma Distant Horizons Turbo
 
-Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Development candidate **0.2.0-rc.1** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md).
+Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Development candidate **0.2.0-rc.2** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md).
 
 The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and the original SQLite layout. The normal client is the unmodified DH release; it receives LOD data, not the world seed. This fork combines DHS's GPL server integration with the attributed MIT detached-generation code from Pocky-l/dhturbo. See `LICENSE`, `licenses/`, and [the upstream DHS documentation](docs/upstream-dhs-readme.md).
 
@@ -13,7 +13,7 @@ The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and t
 | Entirely absent section | Sample noise, material rules and optional virtual features without creating Minecraft chunks. |
 | Partial chunk | Predict only its visual columns, without loading or completing it; never write this prediction to disk or SQLite. |
 | Outdated/unknown chunk status | Reject the request; Turbo does not upgrade saved world data or guess unknown state. |
-| Real terrain appears later | Invalidate cached/in-flight synthetic work, recheck generation state before delivery and rebuild from real snapshots. |
+| Real terrain appears later | Revalidate all source categories after encoding. Invalidate predicted chunks on both new and existing full chunk loads, without cancelling a worker's own complete-chunk snapshot reads; rebuild and check freshness before delivery. |
 | Client requests detail 7 or 8 | Directly sample a 128×128 or 256×256 prediction-only footprint into 4096 columns. If completed/outdated chunks, stored LODs, exact feature replay or borders are involved, request child sections instead. Larger details always split. |
 
 Overworld uses a height-field approximation. Nether and End use full vertical density profiles, including Nether cavities, fluid and ceiling, and End islands with air beneath them. The vertical range, default block/fluid, biomes and skylight flag come from the registered generator/dimension. In 26.3 the vanilla End has `has_skylight: true`; this does not change its full-profile selection.

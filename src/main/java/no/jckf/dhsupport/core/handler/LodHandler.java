@@ -170,6 +170,9 @@ public class LodHandler
                         return;
                     }
 
+                    if(!this.dhSupport.isCurrentTurboLod(lodModel))
+                        throw new java.util.concurrent.CancellationException("Turbo section invalidated before delivery");
+
                     FullDataSourceResponseMessage responseMessage = new FullDataSourceResponseMessage();
                     responseMessage.isResponseTo(requestMessage);
 

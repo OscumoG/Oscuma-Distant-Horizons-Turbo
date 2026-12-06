@@ -12,14 +12,17 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
     private static final class Entry<V> {
         final CompletableFuture<V> result=new CompletableFuture<>();
         boolean dirty;
+        // -1 is unclassified/non-Turbo; 16-bit masks identify complete leaf snapshots.
+        int sourceMask=-1;
     }
-    private record Cached<V>(V value,long weight,long time) {}
+    private record Cached<V>(V value,long weight,long time,int sourceMask) {}
+    private record Recent(long time,int sourceMask) {}
     private final Map<K,Entry<V>> pending=new HashMap<>();
     private final LinkedHashMap<K,Cached<V>> cache=new LinkedHashMap<>(16,.75f,true);
     // Keep small keys after data eviction or invalidation so refreshed synthetic LODs can be pushed.
     private static final int RECENT_LIMIT = 16384;
     private static final long RECENT_TTL = Duration.ofHours(1).toNanos();
-    private final LinkedHashMap<K,Long> recent=new LinkedHashMap<>(16,.75f,true);
+    private final LinkedHashMap<K,Recent> recent=new LinkedHashMap<>(16,.75f,true);
     private final ThreadPoolExecutor executor;
     private final int maxPending,maxEntries;
     private final long maxBytes,ttlNanos;
@@ -39,7 +42,7 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
         synchronized(this) {
             if(closed)return CompletableFuture.failedFuture(new RejectedExecutionException("Closed"));
             Cached<V> hit=cache.get(key);
-            if(hit!=null){if(System.nanoTime()-hit.time()<ttlNanos){remember(key);return CompletableFuture.completedFuture(hit.value());}remove(key);}
+            if(hit!=null){if(System.nanoTime()-hit.time()<ttlNanos){remember(key,hit.sourceMask());return CompletableFuture.completedFuture(hit.value());}remove(key);}
             entry=pending.get(key);
             if(entry!=null)return entry.result.copy();
             if(pending.size()>=maxPending)return CompletableFuture.failedFuture(new RejectedExecutionException("Turbo busy"));
@@ -66,23 +69,50 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
                     if(w<=maxBytes){
                         remove(key);
                         while(!cache.isEmpty()&&(cache.size()>=maxEntries||bytes>maxBytes-w))remove(cache.keySet().iterator().next());
-                        cache.put(key,new Cached<>(value,w,System.nanoTime()));bytes+=w;
+                        cache.put(key,new Cached<>(value,w,System.nanoTime(),e.sourceMask));bytes+=w;
                     }
-                    remember(key);
+                    remember(key,e.sourceMask);
                 }catch(Throwable ex){error=ex;}
             }
         }
         if(error==null)e.result.complete(value);else e.result.completeExceptionally(error);
     }
-    private void remember(K key){
-        recent.put(key,System.nanoTime());
+    private void remember(K key,int sourceMask){
+        recent.put(key,new Recent(System.nanoTime(),sourceMask));
         while(recent.size()>RECENT_LIMIT)recent.remove(recent.keySet().iterator().next());
     }
     public synchronized boolean wasRecentlyBuilt(K key){
-        Long time=recent.get(key);
-        if(time==null)return false;
-        if(System.nanoTime()-time>=RECENT_TTL){recent.remove(key);return false;}
+        Recent entry=recent.get(key);
+        if(entry==null)return false;
+        if(System.nanoTime()-entry.time()>=RECENT_TTL){recent.remove(key);return false;}
         return !closed;
+    }
+
+    /** Register source classification before capturing snapshots, retained atomically on publication. */
+    public synchronized void recordSources(K key,int realMask){
+        if(realMask<0||realMask>0xffff)throw new IllegalArgumentException("Invalid source mask");
+        Entry<V> entry=pending.get(key);
+        if(entry==null||closed||entry.dirty)throw new CancellationException("Section changed or unloaded");
+        entry.sourceMask=realMask;
+    }
+
+    private static boolean predicted(int mask,int bit){return mask>=0&&(mask&bit)==0;}
+
+    /**
+     * A completed existing chunk can be loaded after a PARTIAL prediction. Only invalidate
+     * predictions of that chunk, not a worker's own load of an already-complete snapshot.
+     * Unclassified workers still verify all sources after encoding.
+     */
+    public synchronized boolean invalidatePrediction(K key,int bit){
+        if(closed)return false;
+        if(bit<=0||bit>0x8000||Integer.bitCount(bit)!=1)throw new IllegalArgumentException("Invalid source bit");
+        Entry<V> entry=pending.get(key);
+        if(entry!=null&&predicted(entry.sourceMask,bit))entry.dirty=true;
+        Cached<V> hit=cache.get(key);
+        boolean invalidated=hit!=null&&predicted(hit.sourceMask(),bit);
+        if(invalidated)remove(key);
+        // A previously delivered/evicted prediction still needs a real-time refresh.
+        return invalidated||(wasRecentlyBuilt(key)&&predicted(recent.get(key).sourceMask(),bit));
     }
     /** Identity check for a previously built value: stale data must not be pushed after invalidation. */
     public synchronized boolean isCurrentValue(K key,V value){

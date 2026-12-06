@@ -28,6 +28,18 @@ public final class SectionWorkQueueTest {
             var e=new CountDownLatch(1);var r=new CountDownLatch(1);var stale=queue.submit("d",()->{e.countDown();await(r);return "old";});await(e);queue.invalidate("d");r.countDown();fails(stale,CancellationException.class);check(!queue.wasRecentlyBuilt("d"));
             check(queue.submit("d",()->"fresh").get().equals("fresh"));queue.invalidateMatching(k->k.equals("d"));check(queue.submit("d",()->"again").get().equals("again"));
             fails(queue.submit("err",()->{throw new IllegalArgumentException();}),IllegalArgumentException.class);check(queue.submit("err",()->"ok").get().equals("ok"));
+            // Existing-chunk loads must invalidate a prediction, without endlessly cancelling
+            // a snapshot worker loading a known full chunk from disk.
+            String mixed=queue.submit("mixed",()->{queue.recordSources("mixed",1);return new String("mix");}).get();
+            check(!queue.invalidatePrediction("mixed",1)&&queue.isCurrentValue("mixed",mixed));
+            check(queue.invalidatePrediction("mixed",2)&&!queue.isCurrentValue("mixed",mixed));
+            check(queue.wasRecentlyBuilt("mixed"));
+            var sourceReady=new CountDownLatch(1);var finishSource=new CountDownLatch(1);
+            var predicted=queue.submit("predicted",()->{queue.recordSources("predicted",0);sourceReady.countDown();await(finishSource);return "old";});
+            await(sourceReady);queue.invalidatePrediction("predicted",1);finishSource.countDown();fails(predicted,CancellationException.class);
+            var realReady=new CountDownLatch(1);var finishReal=new CountDownLatch(1);
+            var real=queue.submit("real",()->{queue.recordSources("real",1);realReady.countDown();await(finishReal);return "real";});
+            await(realReady);check(!queue.invalidatePrediction("real",1));finishReal.countDown();check(real.get().equals("real"));
             var hold=new CountDownLatch(1);var stop=queue.submit("stop",()->{hold.countDown();await(new CountDownLatch(1));return "no";});await(hold);queue.close();fails(stop,CancellationException.class);fails(queue.submit("x",()->"x"),RejectedExecutionException.class);
         }
         System.out.println("PASS: bounded queue, deduplication, cancellation isolation, LRU, invalidation, recent tracking, stale push guard, retry, shutdown");

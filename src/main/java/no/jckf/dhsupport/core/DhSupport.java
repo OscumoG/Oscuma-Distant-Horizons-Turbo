@@ -564,7 +564,23 @@ public class DhSupport implements Configurable
 
     public void touchLod(UUID worldId, int x, int z, @Nullable String reason)
     {
-        if (this.turbo != null) this.turbo.invalidate(worldId,x,z);
+        TurboSectionService service=this.turbo;
+        if (service != null) service.invalidate(worldId,x,z);
+        this.markLodTouched(worldId,x,z,reason);
+    }
+
+    public void onTurboExistingChunkLoad(UUID worldId,int x,int z){
+        TurboSectionService service=this.turbo;
+        if(service!=null&&service.onCompletedChunkLoaded(worldId,x,z))
+            this.markLodTouched(worldId,x,z,"completed chunk replaced a prediction");
+    }
+
+    public boolean isCurrentTurboLod(LodModel model){
+        TurboSectionService service=this.turbo;
+        return !model.isTurboTransient()||(service!=null&&service.isCurrent(model));
+    }
+
+    private void markLodTouched(UUID worldId,int x,int z,@Nullable String reason){
         int sectionX = Coordinates.blockToSection(x);
         int sectionZ = Coordinates.blockToSection(z);
 

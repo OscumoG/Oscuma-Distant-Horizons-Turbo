@@ -150,7 +150,9 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             } catch(Throwable e){marked.completeExceptionally(e);}
         });
         await(marked);
-        var beforeMixed=chunkStates(world,SX,SZ);
+        // A full chunk request starts neighbouring generation/status IO asynchronously.
+        // Establish a stable classification before taking the no-generation baseline.
+        var beforeMixed=stableChunkStates(world,SX,SZ);
         long partial=beforeMixed.stream().filter(s->s==ChunkGenerationState.PARTIAL).count();
         long generated=beforeMixed.stream().filter(s->s==ChunkGenerationState.GENERATED).count();
         require(generated>0&&generated<16,"Expected a genuinely mixed section");
@@ -159,15 +161,24 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         var mixed=decode(plugin,awaitLod(dh,id,position(SX,SZ)),height,false);
         checkingSynthetic=false;
         require(mixed.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Mixed section lost real marker");
-        for(int x=0;x<64;x++)for(int z=0;z<64;z++){
-            var expected=beforeMixed.get((x/16)*4+z/16)==ChunkGenerationState.GENERATED
-                ? GenerationStep.LIGHT : GenerationStep.SURFACE;
-            require(Byte.toUnsignedInt(mixed.steps()[x*64+z])==expected.value,"Incorrect mixed section generation step");
+        var afterMixed=stableChunkStates(world,SX,SZ);
+        var actualSteps=new ArrayList<Integer>(16);
+        for(int cx=0;cx<4;cx++)for(int cz=0;cz<4;cz++){
+            int step=Byte.toUnsignedInt(mixed.steps()[(cx*16)*64+cz*16]);
+            actualSteps.add(step);
+            for(int x=cx*16;x<cx*16+16;x++)for(int z=cz*16;z<cz*16+16;z++)
+                require(Byte.toUnsignedInt(mixed.steps()[x*64+z])==step,"Inconsistent step inside a single chunk");
         }
-        var afterMixed=chunkStates(world,SX,SZ);
+        getLogger().info("SMOKE_MIXED_SOURCES before="+beforeMixed+" steps="+actualSteps+" after="+afterMixed);
         for(int i=0;i<16;i++){
-            if(beforeMixed.get(i)==ChunkGenerationState.GENERATED)require(afterMixed.get(i)==ChunkGenerationState.GENERATED,"Real chunk disappeared");
-            else require(afterMixed.get(i)==ChunkGenerationState.PARTIAL||afterMixed.get(i)==ChunkGenerationState.NOT_GENERATED,"Turbo completed an incomplete chunk");
+            boolean wasReal=beforeMixed.get(i)==ChunkGenerationState.GENERATED;
+            boolean isReal=afterMixed.get(i)==ChunkGenerationState.GENERATED;
+            require(wasReal==isReal,"Chunk classification changed during no-generation probe at index "+i);
+            require(isReal||afterMixed.get(i)==ChunkGenerationState.PARTIAL||afterMixed.get(i)==ChunkGenerationState.NOT_GENERATED,
+                "Unsupported status after mixed probe: "+afterMixed.get(i));
+            int expected=(isReal?GenerationStep.LIGHT:GenerationStep.SURFACE).value;
+            require(actualSteps.get(i)==expected,"Incorrect mixed section generation step at index "+i+
+                ": expected "+expected+" got "+actualSteps.get(i));
         }
         require(unexpectedChunks.get()==0,"Mixed LOD caused a real chunk load");
         require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Mixed prediction entered SQLite");
@@ -413,6 +424,18 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)futures.add(world.getChunkGenerationStateAsync(sx*4+x,sz*4+z));
         await(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)));
         return futures.stream().map(CompletableFuture::join).toList();
+    }
+    private static List<ChunkGenerationState> stableChunkStates(World world,int sx,int sz)throws Exception{
+        var last=chunkStates(world,sx,sz);
+        int same=0;
+        for(int attempt=0;attempt<24;attempt++){
+            Thread.sleep(125);
+            var next=chunkStates(world,sx,sz);
+            if(next.equals(last)){if(++same>=3)return next;}
+            else same=0;
+            last=next;
+        }
+        throw new IllegalStateException("Chunk states never stabilized: "+last);
     }
     private static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
         for(var value:chunkStates(world,sx,sz))require(value==expected,"Chunk status changed: "+value+" expected "+expected);

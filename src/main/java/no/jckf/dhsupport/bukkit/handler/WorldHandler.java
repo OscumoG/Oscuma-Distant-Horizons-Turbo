@@ -46,7 +46,7 @@ public class WorldHandler implements Listener
 
     protected DhSupportBukkitPlugin plugin;
 
-    protected Map<String, Method> eventMethods = new HashMap<>();
+    protected Map<String, Method> eventMethods = java.util.Collections.synchronizedMap(new HashMap<>());
 
     public WorldHandler(DhSupportBukkitPlugin plugin)
     {
@@ -165,9 +165,14 @@ public class WorldHandler implements Listener
 
     @EventHandler(priority=EventPriority.MONITOR)
     public void onNewChunk(ChunkLoadEvent event) {
-        if(!event.isNewChunk() || this.plugin.getDhSupport()==null)return;
-        var view=this.plugin.getDhSupport().getWorldInterface(event.getWorld().getUID());
-        if(view!=null && view.getConfig().getBool("turbo_enabled",false)) this.plugin.getDhSupport().touchLod(event.getWorld().getUID(),event.getChunk().getX()*16,event.getChunk().getZ()*16,"new chunk");
+        var dh=this.plugin.getDhSupport();
+        if(dh==null)return;
+        var id=event.getWorld().getUID();
+        var view=dh.getWorldInterface(id);
+        if(view==null||!view.getConfig().getBool("turbo_enabled",false))return;
+        int x=event.getChunk().getX()*16,z=event.getChunk().getZ()*16;
+        if(event.isNewChunk())dh.touchLod(id,x,z,"new chunk");
+        else dh.onTurboExistingChunkLoad(id,x,z);
     }
 
     @EventHandler

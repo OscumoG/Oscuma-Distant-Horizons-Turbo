@@ -14,6 +14,11 @@ final class TurboChunkPolicy {
         return state == ChunkGenerationState.NOT_GENERATED;
     }
 
+    /** Validate the exact source category, not just whether an absent column is still absent. */
+    static boolean matchesSnapshot(ChunkGenerationState current, boolean real) {
+        return real ? current == ChunkGenerationState.GENERATED : canPredict(current);
+    }
+
     static void requireSupported(ChunkGenerationState state) {
         if (state != ChunkGenerationState.GENERATED && !canPredict(state))
             throw new IllegalStateException("Outdated/unknown chunk; no upgrade or generation allowed");
