@@ -44,7 +44,7 @@ public final class SectionWorkQueueTest {
     public static void main(String[] args)throws Exception{
         var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var calls=new AtomicInteger();
         try(var queue=new SectionWorkQueue<String,String>(1,2,2,8,Duration.ofMinutes(5),String::length)){
-            var first=queue.submit("a",()->{calls.incrementAndGet();entered.countDown();await(release);return "aaaa";});await(entered);
+            var first=queue.submit("a",()->{check(Thread.currentThread().getPriority()==Thread.MIN_PRIORITY);calls.incrementAndGet();entered.countDown();await(release);return "aaaa";});await(entered);
             var duplicate=queue.submit("a",()->{throw new AssertionError("duplicate ran");});
             var cancelled=queue.submit("a",()->{throw new AssertionError("duplicate ran");});cancelled.cancel(true);
             var second=queue.submit("b",()->"bbbb");fails(queue.submit("c",()->"cccc"),RejectedExecutionException.class);

@@ -55,7 +55,8 @@ public final class TurboSectionService implements AutoCloseable {
         diskHours=Math.clamp(dh.getConfig().getInt("turbo_disk_cache_hours",24),1,168);
         int msptLimit=Math.clamp(dh.getConfig().getInt("turbo_mspt_reduce",40),1,1000);
         int msptPause=Math.max(msptLimit,Math.clamp(dh.getConfig().getInt("turbo_mspt_pause",50),1,1000));
-        this.loadGate=new TurboLoadGate(workers,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),msptLimit,msptPause,System.nanoTime());
+        int initial=Math.clamp(dh.getConfig().getInt("turbo_initial_workers",4),1,workers);
+        this.loadGate=new TurboLoadGate(workers,initial,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),msptLimit,msptPause,System.nanoTime());
         queue=new SectionWorkQueue<>(workers,pending,256,32L*1024*1024,Duration.ofMinutes(5),m->(long)m.getData().length+m.getBeacons().length);
     }
     /** Called during world registration, not by the sampling workers. */

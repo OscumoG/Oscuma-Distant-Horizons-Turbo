@@ -115,8 +115,8 @@ public class DhSupport implements Configurable
     public void onEnable()
     {
         this.lodRepository.setLogger(this.getLogger());
-        int turboWorkers=Math.clamp(this.getConfig().getInt("turbo_workers",2),1,8);
-        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",16),turboWorkers,128));
+        int turboWorkers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
+        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",32),turboWorkers,128));
 
         try {
             this.database.open(
@@ -158,9 +158,9 @@ public class DhSupport implements Configurable
     /** Called on the global scheduler after configuration or resource reload. */
     public void reloadTurbo() {
         if (this.turbo == null) return;
-        int workers=Math.clamp(this.getConfig().getInt("turbo_workers",2),1,8);
+        int workers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
         TurboSectionService replacement=new TurboSectionService(this,workers,
-                Math.clamp(this.getConfig().getInt("turbo_pending",16),workers,128));
+                Math.clamp(this.getConfig().getInt("turbo_pending",32),workers,128));
         for(WorldInterface view:this.worldInterfaces.values()) {
             if(view instanceof BukkitWorldInterface bukkit && view.getConfig().getBool(TurboSectionService.ENABLED,false)) {
                 try {replacement.register(bukkit);}

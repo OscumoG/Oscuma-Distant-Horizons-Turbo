@@ -36,6 +36,26 @@ public final class TurboLoadGateTest {
         check(ticks.status().mspt()==-1&&ticks.status().cpuPercent()==-1&&ticks.status().sampledPlayers()==0);
         ticks.observe(14,0,300,-1,0);check(ticks.status().limit()==0);
         disabled.observe(2,100,1000,1000,1);check(disabled.status().limit()==2);
-        System.out.println("PASS: load gate concurrency, measured MSPT thresholds, CPU reduction, scheduler pause, gradual recovery, stale/invalid reports, opt-out");
+        var adaptive=new TurboLoadGate(16,4,true,90,40,50,0);
+        check(adaptive.status().limit()==4);
+        long sample=0;
+        for(int i=0;i<36;i++)adaptive.observe(++sample,20,0,20,1);
+        check(adaptive.status().limit()==16);
+        adaptive.observe(++sample,95,0,20,1);check(adaptive.status().limit()==8);
+        for(int i=0;i<3;i++)adaptive.observe(++sample,95,0,20,1);
+        check(adaptive.status().limit()==4);
+        for(int i=0;i<3;i++)adaptive.observe(++sample,95,0,20,1);
+        check(adaptive.status().limit()==2);
+        for(int i=0;i<9;i++)adaptive.observe(++sample,95,0,20,1);
+        check(adaptive.status().limit()==2);
+        adaptive.observe(++sample,10,0,50,1);check(adaptive.status().limit()==0);
+        for(int i=0;i<6;i++)adaptive.observe(++sample,95,0,20,1);
+        check(adaptive.status().limit()==0);
+        for(int i=0;i<48;i++)adaptive.observe(++sample,20,0,20,1);
+        check(adaptive.status().limit()==16);
+        var expanded=new TurboLoadGate(32,4,true,90,40,50,0);
+        for(int i=1;i<=84;i++)expanded.observe(i,20,0,20,1);
+        check(expanded.status().limit()==32);
+        System.out.println("PASS: adaptive admission 4->16->8->4->2->0->16; configurable 32-worker ceiling; MSPT, CPU, stale and recovery guards");
     }
 }

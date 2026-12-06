@@ -50,7 +50,7 @@ public final class SectionWorkQueue<K,V> implements AutoCloseable {
         this.maxPending=maxPending;this.maxEntries=maxEntries;this.maxBytes=maxBytes;this.ttlNanos=ttl.toNanos();this.weigh=Objects.requireNonNull(weigh);
         this.maxBlocked=maxBlocked;this.blockedTtl=blockedTtl.toNanos();this.blockedClock=Objects.requireNonNull(blockedClock);
         executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(maxPending),r->{
-            Thread t=new Thread(r,"OscumaDH-Turbo");t.setDaemon(true);return t;
+            Thread t=new Thread(r,"OscumaDH-Turbo");t.setDaemon(true);t.setPriority(Thread.MIN_PRIORITY);return t;
         });
     }
     public CompletableFuture<V> submit(K key,Supplier<V> task) {

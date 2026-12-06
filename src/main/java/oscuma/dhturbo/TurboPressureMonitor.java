@@ -21,6 +21,8 @@ public final class TurboPressureMonitor implements AutoCloseable {
     private final AtomicBoolean unavailableWarning=new AtomicBoolean();
     private final ScheduledTask task;
     private long previous;
+    private long lastRejectionSummary,reportedProtected,reportedBackoff;
+    private static final long REJECTION_SUMMARY_INTERVAL=60_000_000_000L;
     private int cursor;
     private volatile boolean closed;
     private final com.sun.management.OperatingSystemMXBean os=
@@ -28,6 +30,7 @@ public final class TurboPressureMonitor implements AutoCloseable {
     public TurboPressureMonitor(DhSupportBukkitPlugin plugin,DhSupport dh){
         this.plugin=plugin;this.dh=dh;
         previous=System.nanoTime();
+        lastRejectionSummary=previous;
         task=plugin.getServer().getGlobalRegionScheduler().runAtFixedRate(plugin,t->sample(),10L,10L);
     }
     private void sample(){
@@ -49,6 +52,21 @@ public final class TurboPressureMonitor implements AutoCloseable {
         double mspt=readMspt();
         for(TickSample sample:tickSamples.values())mspt=Math.max(mspt,sample.mspt());
         dh.observeTurboPressure(now,cpu,Math.max(globalDelay,regionDelay),mspt,tickSamples.size());
+        // One summary at most per minute; zero messages when no new refusals occurred.
+        if(now-lastRejectionSummary>=REJECTION_SUMMARY_INTERVAL){
+            lastRejectionSummary=now;
+            var stats=dh.getTurboRejectionStats();
+            if(stats!=null){
+                long refused=stats.protectedSections()>=reportedProtected
+                    ?stats.protectedSections()-reportedProtected:stats.protectedSections();
+                long cached=stats.backoffHits()>=reportedBackoff
+                    ?stats.backoffHits()-reportedBackoff:stats.backoffHits();
+                if(refused>0||cached>0)plugin.getLogger().info(
+                    "Turbo protected terrain (last minute): "+refused+" section refusals, "+
+                    cached+" repeated requests skipped; "+stats.cachedRejections()+" active refusal entries. No world data upgraded.");
+                reportedProtected=stats.protectedSections();reportedBackoff=stats.backoffHits();
+            }
+        }
         // Probe a bounded round-robin sample of player regions. At most one outstanding task per player.
         int n=players.size();
         if(n>0){

@@ -10,7 +10,9 @@ public final class TurboLoadGate {
     private final int maximum,cpuLimit;
     private final double msptLimit,msptPause;
     private final boolean enabled;
-    private int limit,active,healthy;
+    private int limit,active,healthy,pressureSamples;
+    private boolean reducing;
+    private static final int SAMPLES_TO_CHANGE=3;
     private long lastSample;
     private double cpu=-1,delay,mspt=-1;
     private int sampledPlayers;
@@ -18,11 +20,16 @@ public final class TurboLoadGate {
         this(workers,enabled,cpuLimit,40,50,now);
     }
     public TurboLoadGate(int workers,boolean enabled,int cpuLimit,double msptLimit,double msptPause,long now){
-        if(workers<1||cpuLimit<0||cpuLimit>100||!Double.isFinite(msptLimit)||!Double.isFinite(msptPause)
+        this(workers,workers,enabled,cpuLimit,msptLimit,msptPause,now);
+    }
+
+    public TurboLoadGate(int workers,int initial,boolean enabled,int cpuLimit,double msptLimit,double msptPause,long now){
+        if(workers<1||initial<1||initial>workers||cpuLimit<0||cpuLimit>100
+                ||!Double.isFinite(msptLimit)||!Double.isFinite(msptPause)
                 ||msptLimit<=0||msptPause<msptLimit)throw new IllegalArgumentException();
         this.maximum=workers;this.enabled=enabled;this.cpuLimit=cpuLimit;
         this.msptLimit=msptLimit;this.msptPause=msptPause;
-        this.limit=workers;this.lastSample=now;
+        this.limit=enabled?initial:workers;this.lastSample=now;
     }
     /** Called from the monitor, never from inside a held region or queue lock. */
     public synchronized void observe(long now,double cpuPercent,double delayMs){
@@ -36,17 +43,32 @@ public final class TurboLoadGate {
         mspt=Double.isFinite(measuredMspt)&&measuredMspt>=0?measuredMspt:-1;
         sampledPlayers=Math.max(0,playerSamples);
         if(!enabled)return;
-        int desired=delay>=300||mspt>=msptPause?0:
-                (delay>=150||mspt>=msptLimit||(cpuLimit>0&&cpu>=cpuLimit))?Math.max(1,maximum/2):maximum;
-        if(desired<limit){limit=desired;healthy=0;return;}
+        if(delay>=300||mspt>=msptPause){
+            limit=0;healthy=0;pressureSamples=0;reducing=false;return;
+        }
+        boolean pressured=delay>=150||mspt>=msptLimit||(cpuLimit>0&&cpu>=cpuLimit);
+        if(pressured){
+            healthy=0;
+            // Cut admission immediately on a new pressure episode, then halve again if
+            // pressure persists for three samples. Existing tasks finish; never increase here.
+            if(!reducing||++pressureSamples>=SAMPLES_TO_CHANGE){
+                int floor=Math.min(2,maximum);
+                if(limit>floor)limit=Math.max(floor,limit/2);
+                pressureSamples=0;
+            }
+            reducing=true;
+            return;
+        }
+        reducing=false;pressureSamples=0;
         // Hysteresis: recover gradually after three healthy samples, not after one fast tick.
+        // When CPU or MSPT measurements are unavailable, keep the existing fallback guards.
         boolean cool=delay<=80&&(cpuLimit==0||cpu<0||cpu<=Math.max(0,cpuLimit-10))
                 &&(mspt<0||mspt<=Math.max(0,msptLimit-5));
-        if(desired>limit&&cool){if(++healthy>=3){limit++;healthy=0;}}
+        if(limit<maximum&&cool){if(++healthy>=SAMPLES_TO_CHANGE){limit++;healthy=0;}}
         else healthy=0;
     }
     public synchronized boolean tryAcquire(long now){
-        if(enabled&&now-lastSample>STALE_NANOS){limit=0;healthy=0;return false;}
+        if(enabled&&now-lastSample>STALE_NANOS){limit=0;healthy=0;pressureSamples=0;reducing=false;return false;}
         if(active>=limit)return false;
         active++;return true;
     }

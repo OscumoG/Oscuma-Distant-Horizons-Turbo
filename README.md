@@ -1,6 +1,6 @@
 # Oscuma Distant Horizons Turbo
 
-Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Development candidate **0.2.0-rc.4** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md). The CI also attempts official build 1045 through Canvas's documented API; if unavailable it reconstructs commit `8f1bc5c1636ddb048b36061ff4a83759256bd1e2` and clearly labels the result. The same smoke and original-client suites run against that runtime.
+Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Version **v0.2.6** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md). The CI also attempts official build 1045 through Canvas's documented API; if unavailable it reconstructs commit `8f1bc5c1636ddb048b36061ff4a83759256bd1e2` and clearly labels the result. The same smoke and original-client suites run against that runtime.
 
 The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and the original SQLite layout. The normal client is the unmodified DH release; it receives LOD data, not the world seed. This fork combines DHS's GPL server integration with the attributed MIT detached-generation code from Pocky-l/dhturbo. See `LICENSE`, `licenses/`, and [the upstream DHS documentation](docs/upstream-dhs-readme.md).
 
@@ -33,8 +33,9 @@ Turbo remains opt-in. Merge settings into the existing YAML; do not create dupli
 ```yaml
 turbo_enabled: false
 turbo_coarse_lods: true
-turbo_workers: 2
-turbo_pending: 16
+turbo_workers: 16
+turbo_initial_workers: 4
+turbo_pending: 32
 turbo_vegetation: approximate
 turbo_structures: false
 
@@ -108,3 +109,9 @@ See [the testbed instructions](testbed/README.md), [protocol evidence](testbed/P
 RC.3 fixes two false-negative client-suite diagnostics and reports unexpected LOD refresh failures at SEVERE instead of hiding them behind debug. See [the RC.3 production gate](docs/production-gate-rc3.md) before deployment. RC.2 validation evidence is historical; the RC.3 artifact must pass its own CI.
 
 Use one DHSupport implementation at a time. Replace the previous plugin JAR while the server is stopped, retaining the existing `plugins/DHSupport` directory, configuration and database. Start with the existing conservative defaults and explicitly enable the worlds/features required. The code keeps compatibility guards for unsupported worlds; a successful Folia probe does not certify an untested server fork or every third-party world-generation plugin.
+
+### v0.2.6 protected-terrain and adaptive admission
+
+Protected states are never guessed or upgraded. Partial/absent chunks still produce temporary visual predictions; completed chunks retain priority, as do existing SQLite LOD rows. Expected refusals have a bounded 30-second negative cache and no stack traces. A world unload or chunk change/full-load invalidates the cache. Status counters and at most one nonempty minute summary replace per-request warnings. Unexpected failures still retain their diagnostic stack traces.
+
+Worker admission starts at four (clamped to the configured ceiling), grows one slot after three healthy samples, halves under persistent pressure, pauses at the critical MSPT/scheduler threshold, and recovers gradually. The default ceiling is 16, configurable up to 32, with a minimum-priority Java worker pool. Existing configuration keys `turbo_workers` and `turbo_pending` remain compatible; `turbo_initial_workers` defaults to four. The previous deployed RC.5 binary's local source was not available in the repository; this restores the documented behavior using the reviewed branch rather than claiming a byte-identical port.

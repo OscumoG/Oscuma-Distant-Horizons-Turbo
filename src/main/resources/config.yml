@@ -260,8 +260,10 @@ scheduler_threads: 4
 turbo_enabled: false
 # Direct detail 7/8 only for prediction-only sections; otherwise DH splits into children.
 turbo_coarse_lods: true
-turbo_workers: 2
-turbo_pending: 16
+# Maximum worker pool (1-32); adaptive admission starts conservatively.
+turbo_workers: 16
+turbo_initial_workers: 4
+turbo_pending: 32
 # Optional persistent synthetic cache, kept separate from data.sqlite. Fully absent sections only.
 # Generator/resources/settings are fingerprinted on workers; an unverifiable identity uses memory only.
 # Bounds are shared across worlds. Reads always recheck that all sixteen chunks remain absent.
