@@ -119,10 +119,9 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
 
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
-        for(int x=0;x<4;x++)for(int z=0;z<4;z++)
-            require(await(world.getChunkAtAsync(SX*4+x,SZ*4+z,true))!=null,"Baseline chunk unavailable");
-        state(world,SX,SZ,ChunkGenerationState.GENERATED);
-        double realGenerationMs=ms(realStart);
+        // Pin a single deliberately generated chunk. Its neighbors may be PARTIAL or NOT_GENERATED.
+        // A mixed request must not complete them just to get LOD data.
+        pinGenerated(world,SX*4,SZ*4);
         // Set a uniquely identifiable marker on the region owner, then invalidate the previously cached approximation.
         var marked=new CompletableFuture<Void>();
         getServer().getRegionScheduler().execute(this,world,SX*4,SZ*4,()->{
@@ -133,6 +132,34 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             } catch(Throwable e){marked.completeExceptionally(e);}
         });
         await(marked);
+        var beforeMixed=chunkStates(world,SX,SZ);
+        long partial=beforeMixed.stream().filter(s->s==ChunkGenerationState.PARTIAL).count();
+        long generated=beforeMixed.stream().filter(s->s==ChunkGenerationState.GENERATED).count();
+        require(generated>0&&generated<16,"Expected a genuinely mixed section");
+        require(beforeMixed.stream().noneMatch(s->s==ChunkGenerationState.OUTDATED),"Unexpected outdated test chunk");
+        unexpectedChunks.set(0);checkingSynthetic=true;
+        var mixed=decode(plugin,await(dh.getLod(id,position(SX,SZ))),height,false);
+        checkingSynthetic=false;
+        require(mixed.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Mixed section lost real marker");
+        for(int x=0;x<64;x++)for(int z=0;z<64;z++){
+            var expected=beforeMixed.get((x/16)*4+z/16)==ChunkGenerationState.GENERATED
+                ? GenerationStep.LIGHT : GenerationStep.SURFACE;
+            require(Byte.toUnsignedInt(mixed.steps()[x*64+z])==expected.value,"Incorrect mixed section generation step");
+        }
+        var afterMixed=chunkStates(world,SX,SZ);
+        for(int i=0;i<16;i++){
+            if(beforeMixed.get(i)==ChunkGenerationState.GENERATED)require(afterMixed.get(i)==ChunkGenerationState.GENERATED,"Real chunk disappeared");
+            else require(afterMixed.get(i)==ChunkGenerationState.PARTIAL||afterMixed.get(i)==ChunkGenerationState.NOT_GENERATED,"Turbo completed an incomplete chunk");
+        }
+        require(unexpectedChunks.get()==0,"Mixed LOD caused a real chunk load");
+        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Mixed prediction entered SQLite");
+        getLogger().info("SMOKE_MIXED generated="+generated+" partial="+partial+" predictions="+(16-generated)+" new_chunk_events=0");
+        // Deliberately complete the remaining chunks; pin them so status checks cannot race an unload/save gap.
+        for(int x=0;x<4;x++)for(int z=0;z<4;z++)if(x!=0||z!=0)
+            pinGenerated(world,SX*4+x,SZ*4+z);
+        state(world,SX,SZ,ChunkGenerationState.GENERATED);
+        dh.touchLod(id,SX*64,SZ*64,"smoke mixed-to-real replacement");
+        double realGenerationMs=ms(realStart);
         long lodStart=System.nanoTime();
         LodModel real=await(dh.getLod(id,position(SX,SZ)));
         double realLodMs=ms(lodStart);
@@ -313,11 +340,23 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             return stream.readAllBytes();
         }
     }
-    private static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
+    private void pinGenerated(World world,int cx,int cz)throws Exception{
+        require(await(world.getChunkAtAsync(cx,cz,true))!=null,"Baseline chunk unavailable");
+        var pinned=new CompletableFuture<Void>();
+        getServer().getRegionScheduler().execute(this,world,cx,cz,()->{
+            try { world.addPluginChunkTicket(cx,cz,this);pinned.complete(null); }
+            catch(Throwable e){pinned.completeExceptionally(e);}
+        });
+        await(pinned);
+    }
+    private static List<ChunkGenerationState> chunkStates(World world,int sx,int sz)throws Exception{
         var futures=new ArrayList<CompletableFuture<ChunkGenerationState>>();
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)futures.add(world.getChunkGenerationStateAsync(sx*4+x,sz*4+z));
         await(CompletableFuture.allOf(futures.toArray(CompletableFuture[]::new)));
-        for(var f:futures)require(f.join()==expected,"Chunk status changed: "+f.join()+" expected "+expected);
+        return futures.stream().map(CompletableFuture::join).toList();
+    }
+    private static void state(World world,int sx,int sz,ChunkGenerationState expected)throws Exception{
+        for(var value:chunkStates(world,sx,sz))require(value==expected,"Chunk status changed: "+value+" expected "+expected);
     }
     private static void assertRegionAbsent(Path folder,int sx,int sz)throws IOException{
         String file="r."+Math.floorDiv(sx*4,32)+"."+Math.floorDiv(sz*4,32)+".mca";
