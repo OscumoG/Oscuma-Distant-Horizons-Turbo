@@ -1,6 +1,6 @@
 # Oscuma Distant Horizons Turbo
 
-Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Development candidate **0.2.0-rc.2** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md).
+Server-side Distant Horizons support for **Minecraft 26.3**, with detached terrain generation for distant, unexplored sections. Development candidate **0.2.0-rc.2** targets **DH 3.4.0 / protocol 17** and is tested against the checksum-pinned **Folia 26.3 build 30** distribution. The exact Canvas revision observed on OscumaCraft is tracked separately in [compatibility-target.md](docs/compatibility-target.md). The CI also attempts official build 1045 through Canvas's documented API; if unavailable it reconstructs commit `8f1bc5c1636ddb048b36061ff4a83759256bd1e2` and clearly labels the result. The same smoke and original-client suites run against that runtime.
 
 The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and the original SQLite layout. The normal client is the unmodified DH release; it receives LOD data, not the world seed. This fork combines DHS's GPL server integration with the attributed MIT detached-generation code from Pocky-l/dhturbo. See `LICENSE`, `licenses/`, and [the upstream DHS documentation](docs/upstream-dhs-readme.md).
 

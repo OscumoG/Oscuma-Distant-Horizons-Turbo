@@ -158,3 +158,19 @@ en la reconstrucción de Canvas se registran arriba con sus artefactos exactos.
 Un resultado satisfactorio en Folia 30 acredita ese runtime; tampoco se debe
 presentar como una prueba ejecutada en el binario oficial de Canvas 1045 ni como
 validación de todos los plugins o paquetes de datos de OscumaCraft.
+
+
+## Candidatos RC posteriores: validación reproducible
+
+Desde RC.2, el workflow [port-build.yml](../.github/workflows/port-build.yml) incluye
+`canvas-runtime`, `canvas-smoke` y `canvas-client`. El primer job consulta la API
+oficial documentada para obtener únicamente Canvas 1045 del canal 26.3, comprobando
+el commit declarado. Si el proveedor no permite la descarga, recompila la revisión
+fijada con Java 25 y registra explícitamente `source: reconstructed`. No se
+eluden los controles del proveedor ni se asigna a una reconstrucción el número de
+build oficial. Se registra el SHA-256 de cada distribución, se verifica antes de
+cada prueba y se exige que el servidor ejecutado anuncie la revisión esperada.
+
+Los resultados de las nuevas ejecuciones se consultan en GitHub Actions. Una
+reconstrucción exitosa no certifica los bytes del JAR instalado en OscumaCraft,
+su configuración ni el conjunto de datapacks/plugins del servidor real.

@@ -159,3 +159,173 @@ jobs:
             testbed/run/test-turbo/client/logs/
             testbed/run/test-turbo/client/crash-reports/
           if-no-files-found: warn
+  canvas-runtime:
+    needs: compile
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Try the documented official Canvas 1045 distribution
+        id: official
+        continue-on-error: true
+        shell: bash
+        run: python3 -I scripts/fetch-canvas-target.py canvas-runtime
+      - uses: actions/checkout@v4
+        if: steps.official.outcome == 'failure'
+        with:
+          repository: CraftCanvasMC/Canvas
+          ref: 8f1bc5c1636ddb048b36061ff4a83759256bd1e2
+          path: canvas-source
+          persist-credentials: false
+      - name: Reconstruct the exact source revision if official binary is unavailable
+        if: steps.official.outcome == 'failure'
+        shell: bash
+        env:
+          JAVA_TOOL_OPTIONS: '-XX:ActiveProcessorCount=2'
+        run: |
+          set -euo pipefail
+          cd canvas-source
+          test "$(git rev-parse HEAD)" = "8f1bc5c1636ddb048b36061ff4a83759256bd1e2"
+          git config user.name 'Oscuma CI'
+          git config user.email 'oscuma-ci@invalid'
+          unset BUILD_NUMBER
+          bash ../scripts/gradle-ci.sh bash gradlew --no-daemon --max-workers=2 --no-parallel --no-configuration-cache applyAllPatches
+          bash ../scripts/gradle-ci.sh bash gradlew --no-daemon --max-workers=2 --no-parallel --no-configuration-cache createPaperclipJar
+          mapfile -t jars < <(find . -type f -name 'canvas-paperclip-*.jar' -path '*/build/libs/*')
+          test "${#jars[@]}" = 1
+          mkdir -p ../canvas-runtime
+          cp "${jars[0]}" ../canvas-runtime/canvas.jar
+          cd ..
+          python3 -I scripts/fetch-canvas-target.py canvas-runtime --reconstructed
+      - name: Record runtime checksum
+        run: |
+          sha256sum canvas-runtime/canvas.jar > canvas-runtime/SHA256SUMS
+          cat canvas-runtime/identity.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: canvas-target-runtime
+          path: canvas-runtime/
+          if-no-files-found: error
+  canvas-smoke:
+    needs: [compile, canvas-runtime]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [terrain, replay, pressure, cache, legacy]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          name: oscuma-turbo-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: turbo-smoke-probe
+          path: probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: canvas-target-runtime
+          path: canvas-runtime
+      - name: Exercise the target Canvas runtime
+        shell: bash
+        env:
+          SMOKE_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          sha256sum -c canvas-runtime/SHA256SUMS
+          candidate=$(find candidate -type f -name '*.jar' -print -quit)
+          test -n "$candidate"
+          extra=()
+          case "$SMOKE_MODE" in
+            terrain) extra=(--dimensions);;
+            replay) extra=(--vegetation replay --structures --dimensions);;
+            pressure) extra=(--pressure);;
+            cache) extra=(--cache);;
+            legacy) extra=(--legacy);;
+          esac
+          python3 scripts/run-folia-smoke.py --server canvas-runtime/canvas.jar --plugin "$candidate" --probe probe/OscumaTurboSmoke.jar --config src/main/resources/config.yml --work "$RUNNER_TEMP/oscuma-canvas-$SMOKE_MODE" "${extra[@]}"
+          python3 -I scripts/check-canvas-target.py canvas-runtime/identity.json "$RUNNER_TEMP/oscuma-canvas-$SMOKE_MODE"/smoke*console.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canvas-${{ matrix.mode }}-logs
+          path: |
+            ${{ runner.temp }}/oscuma-canvas-${{ matrix.mode }}/smoke*console.log
+            canvas-runtime/identity.json
+          if-no-files-found: warn
+  canvas-client:
+    needs: [compile, canvas-runtime]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: oscuma-turbo-candidate
+          path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: turbo-smoke-probe
+          path: probe
+      - uses: actions/download-artifact@v4
+        with:
+          name: canvas-target-runtime
+          path: canvas-runtime
+      - name: Install software graphics and official client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth imagemagick libgl1-mesa-dri libglx-mesa0 libegl1 libegl-mesa0 libopenal1
+          bash testbed/setup.sh
+          sha256sum -c canvas-runtime/SHA256SUMS
+      - name: Connect an unmodified DH 3.4 client to Turbo
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          # Use SDL3's documented EGL route; the preflight requires a real 3.3/sRGB context.
+          SDL_VIDEO_DRIVER: x11
+          SDL_VIDEO_FORCE_EGL: '1'
+          GRAPHICS_PROBE: '1'
+          ALSOFT_DRIVERS: 'null'
+          TURBO_TEST: '1'
+          KEEP_RUN: '1'
+          CAPTURE_CLIENT: '1'
+          SERVER_MAX_HEAP: '2G'
+          CLIENT_MAX_HEAP: '2G'
+        run: |
+          set -euo pipefail
+          export PLUGIN_JAR="$(find "$PWD/candidate" -type f -name '*.jar' -print -quit)"
+          export SERVER_JAR="$PWD/canvas-runtime/canvas.jar"
+          export LIVE_PROBE_JAR="$PWD/probe/OscumaTurboSmoke.jar"
+          export TEST_JAVA="$JAVA_HOME/bin/java"
+          xvfb-run -a -s '-screen 0 1280x720x24' bash testbed/test.sh
+          python3 -I scripts/check-canvas-target.py canvas-runtime/identity.json testbed/run/test-turbo/server.out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canvas-client-logs
+          path: |
+            testbed/run/test-turbo/*.out
+            testbed/run/test-turbo/*.json
+            testbed/run/test-turbo/*.png
+            testbed/run/test-turbo/client/logs/
+            testbed/run/test-turbo/client/crash-reports/
+          if-no-files-found: warn
