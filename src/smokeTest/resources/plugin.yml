@@ -4,3 +4,7 @@ main: oscuma.dhturbo.smoke.TurboSmokePlugin
 api-version: '26.3'
 folia-supported: true
 depend: [DHSupport]
+commands:
+  oscumaturbolive:
+    description: Disposable CI-only live LOD fixture
+    usage: /oscumaturbolive <sectionX> <sectionZ>

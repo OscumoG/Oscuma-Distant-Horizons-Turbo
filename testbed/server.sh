@@ -31,15 +31,19 @@ mkdir -p "$SERVER_DIR/plugins"
 
 rm -f "$SERVER_DIR"/plugins/DistantHorizonsSupport-*.jar "$SERVER_DIR"/plugins/Oscuma-Distant-Horizons-Turbo-*.jar
 cp "$PLUGIN_JAR" "$SERVER_DIR/plugins/"
+if [[ -n "${LIVE_PROBE_JAR:-}" ]]; then
+    [[ "${TURBO_TEST:-0}" == "1" && "${SERVER_IP:-127.0.0.1}" == "127.0.0.1" ]]
+    cp "$LIVE_PROBE_JAR" "$SERVER_DIR/plugins/OscumaTurboSmoke.jar"
+fi
 
 # Start from the plugin's default config, so settings that aren't overridden keep their defaults.
 if [[ ( -n "${SERVER_KEY:-}" || "${TURBO_TEST:-0}" == "1" ) && ! -f "$SERVER_DIR/plugins/DHSupport/config.yml" ]]; then
     mkdir -p "$SERVER_DIR/plugins/DHSupport"
 
-    python3 -I - "$PLUGIN_JAR" "$SERVER_DIR/plugins/DHSupport/config.yml" "${SERVER_KEY:-}" "${TURBO_TEST:-0}" <<'EOF'
+    python3 -I - "$PLUGIN_JAR" "$SERVER_DIR/plugins/DHSupport/config.yml" "${SERVER_KEY:-}" "${TURBO_TEST:-0}" "${LIVE_PROBE_JAR:-}" <<'EOF'
 import json, re, sys, zipfile
 
-plugin_jar, config_path, server_key, turbo_test = sys.argv[1:]
+plugin_jar, config_path, server_key, turbo_test, live_probe = sys.argv[1:]
 
 with zipfile.ZipFile(plugin_jar) as jar:
     config = jar.read('config.yml').decode()
@@ -50,7 +54,9 @@ if turbo_test == '1':
         turbo_workers=2, turbo_pending=8, turbo_load_guard=True, turbo_cpu_limit_percent=0,
         turbo_mspt_reduce=40, turbo_mspt_pause=50, turbo_structures=False,
         render_distance=32, client_lod_request_concurrency_limit=2, login_data_sync_rc_limit=2,
-        real_time_updates_enabled=False, check_for_updates=False)
+        real_time_updates_enabled=bool(live_probe), check_for_updates=False)
+    if live_probe:
+        overrides.update(debug=True, real_time_update_radius=128)
 # Replace only root keys, retaining world overrides and avoiding duplicate YAML keys.
 for key, value in overrides.items():
     line = key + ': ' + json.dumps(value)
@@ -111,4 +117,8 @@ echo "Starting $(basename "$SERVER_JAR") with $(basename "$PLUGIN_JAR")..."
 export LC_ALL=C.UTF-8
 
 cd "$SERVER_DIR"
-exec "$JAVA" "-Xms${SERVER_MIN_HEAP:-1G}" "-Xmx${SERVER_MAX_HEAP:-3G}" -jar "$SERVER_JAR" --nogui
+live_flags=()
+if [[ -n "${LIVE_PROBE_JAR:-}" ]]; then
+    live_flags=(-Doscuma.turbo.live=true "-Doscuma.turbo.live_world=$LEVEL_NAME")
+fi
+exec "$JAVA" "-Xms${SERVER_MIN_HEAP:-1G}" "-Xmx${SERVER_MAX_HEAP:-3G}" "${live_flags[@]}" -jar "$SERVER_JAR" --nogui

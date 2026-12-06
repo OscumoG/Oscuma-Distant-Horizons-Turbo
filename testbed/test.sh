@@ -313,6 +313,54 @@ check_turbo_delivery()
     return 1
 }
 
+check_turbo_live_update()
+{
+    local target x z from server_from deadline
+    target=$(python3 -I - "$RUN_DIR/client-overworld.json" <<'EOF'
+import json, pathlib, sys
+report=json.loads(pathlib.Path(sys.argv[1]).read_text())
+# Only a previously received and persisted leaf outside vanilla view can be the marker fixture.
+for row in report["matching_sections"]:
+    if row["detail"] == 6 and max(abs(row["x"]),abs(row["z"])) <= 64:
+        print(row["x"], row["z"])
+        break
+EOF
+)
+    if [[ -z "$target" ]]; then fail "Live update: no previously received distant leaf"; return 1; fi
+    read -r x z <<< "$target"
+    local probe=(python3 -I "$TESTBED_DIR/marker_probe.py" --client-dir "$CLIENT_DIR" --level "$LEVEL_KEY" --x "$x" --z "$z")
+    if ! "${probe[@]}" > "$RUN_DIR/live-before.json"; then
+        fail "Live update: missing clean baseline" "$(cat "$RUN_DIR/live-before.json")"
+        return 1
+    fi
+    from=$(( $(line_count "$CLIENT_OUT") + 1 ))
+    server_from=$(( $(line_count "$SERVER_OUT") + 1 ))
+    console "oscumaturbolive $x $z"
+    if ! wait_for "$SERVER_OUT" "SMOKE_LIVE_MARKER level=$LEVEL_KEY x=$x z=$z" 90 "$server_from"; then
+        fail "Live update: server did not place marker"; return 1
+    fi
+    deadline=$((SECONDS + 150))
+    while ((SECONDS < deadline)); do
+        if "${probe[@]}" --baseline "$RUN_DIR/live-before.json" --client-log "$CLIENT_OUT" --server-log "$SERVER_OUT" \
+            --since-line "$from" --server-since-line "$server_from" > "$RUN_DIR/live-after.json"; then
+            pass "Live update: original client stored a changed distant row with the real marker after a correlated server push"
+            cat "$RUN_DIR/live-after.json"
+            check_server_errors "Live update" "$server_from"
+            check_client_errors "Live update" "$from"
+            return 0
+        fi
+        if log_text "$SERVER_OUT" "$server_from" | grep -q "SMOKE_LIVE_FAIL"; then
+            fail "Live update: disposable fixture failed"; return 1
+        fi
+        if ! kill -0 "$CLIENT_PID" 2>/dev/null || ! kill -0 "$SERVER_PID" 2>/dev/null; then
+            fail "Live update: client or server exited"; return 1
+        fi
+        sleep 3
+    done
+    fail "Live update: no correlated marker replacement" "$(cat "$RUN_DIR/live-after.json")"
+    return 1
+}
+
 capture_client()
 {
     local label="$1"
@@ -508,6 +556,7 @@ if [[ "$TURBO_TEST" == "1" ]]; then
     # The delivery probe already decoded the mapping from the matching client SQLite row.
     if ((TURBO_OVERWORLD_OK)); then
         echo "Custom biome validated in the client database; Turbo synthetic tiles use memory cache on the server."
+        if [[ -n "${LIVE_PROBE_JAR:-}" ]]; then check_turbo_live_update; fi
     fi
 else
 BIOME_OK=0

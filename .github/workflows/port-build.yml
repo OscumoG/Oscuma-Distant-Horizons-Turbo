@@ -29,6 +29,7 @@ jobs:
           mkdir -p "$CACHE_DIR"
           download "$DH_URL" "$DH_JAR" sha512 "$DH_SHA512"
           python3 -I testbed/test_client_probe.py
+          python3 -I testbed/test_marker_probe.py
           bash scripts/gradle-ci.sh bash gradlew --no-daemon buildJar_26_3 test testTurboCore testDhProtocolInterop buildSmokePlugin "-PdhClientJar=$DH_JAR"
           sha256sum build/libs/26.3/*.jar > build/libs/26.3/SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -115,6 +116,10 @@ jobs:
         with:
           name: oscuma-turbo-candidate
           path: candidate
+      - uses: actions/download-artifact@v4
+        with:
+          name: turbo-smoke-probe
+          path: probe
       - name: Install software graphics and official client
         run: |
           sudo apt-get update -qq
@@ -140,6 +145,7 @@ jobs:
           set -euo pipefail
           export PLUGIN_JAR="$(find "$PWD/candidate" -type f -name '*.jar' -print -quit)"
           export SERVER_JAR="$PWD/folia.jar"
+          export LIVE_PROBE_JAR="$PWD/probe/OscumaTurboSmoke.jar"
           export TEST_JAVA="$JAVA_HOME/bin/java"
           xvfb-run -a -s '-screen 0 1280x720x24' bash testbed/test.sh
       - uses: actions/upload-artifact@v4

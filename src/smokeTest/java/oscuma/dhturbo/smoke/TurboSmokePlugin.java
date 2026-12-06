@@ -29,6 +29,11 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
     private volatile UUID targetWorld;
 
     @Override public void onEnable(){
+        // The client mode uses the same isolated probe JAR, not the distribution plugin.
+        if(Boolean.getBoolean("oscuma.turbo.live")){
+            enableLiveProbe();
+            return;
+        }
         // Refuse to operate anywhere except our explicitly designated disposable test world.
         if(!Boolean.getBoolean("oscuma.turbo.smoke")) {
             getLogger().severe("OSCUMA_TURBO_SMOKE_FAIL: missing test-only JVM flag");return;
@@ -64,6 +69,55 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 });
             } catch(Throwable e){getLogger().log(Level.SEVERE,"OSCUMA_TURBO_SMOKE_FAIL",e);}
         },40L);
+    }
+
+    private void enableLiveProbe(){
+        String expected=System.getProperty("oscuma.turbo.live_world","");
+        if(!"127.0.0.1".equals(getServer().getIp())||expected.isBlank()){
+            getLogger().severe("SMOKE_LIVE_FAIL: live probe requires explicit disposable loopback world");
+            return;
+        }
+        Objects.requireNonNull(getCommand("oscumaturbolive")).setExecutor((sender,command,label,args)->{
+            if(!(sender instanceof org.bukkit.command.ConsoleCommandSender)||args.length!=2)return false;
+            try{
+                int x=Integer.parseInt(args[0]),z=Integer.parseInt(args[1]);
+                if(Math.abs((long)x)>64||Math.abs((long)z)>64)return false;
+                World world=getServer().getWorld(expected);
+                var plugin=(DhSupportBukkitPlugin)getServer().getPluginManager().getPlugin("DHSupport");
+                require(world!=null&&plugin!=null&&plugin.isEnabled(),"Disposable live world unavailable");
+                DhSupport dh=plugin.getDhSupport();
+                UUID id=world.getUID();
+                require(world.getEnvironment()==World.Environment.NORMAL&&
+                    dh.getWorldInterface(id).getConfig().getBool("turbo_enabled",false),"Incorrect live fixture world");
+                int top=world.getMaxHeight()-5;
+                getServer().getAsyncScheduler().runNow(this,task->{
+                    try{
+                        // The client already received this distant leaf. Deliberate real generation is
+                        // allowed ONLY here, in the disposable test server, to trigger production refresh.
+                        var initial=chunkStates(world,x,z);
+                        require(initial.stream().anyMatch(s->s==ChunkGenerationState.PARTIAL||s==ChunkGenerationState.NOT_GENERATED),
+                            "Live fixture is already fully generated");
+                        pinGenerated(world,x*4,z*4);
+                        var marked=new CompletableFuture<Void>();
+                        getServer().getRegionScheduler().execute(this,world,x*4,z*4,()->{
+                            try{
+                                world.getBlockAt(x*64,top,z*64).setType(Material.DIAMOND_BLOCK,false);
+                                dh.touchLod(id,x*64,z*64,"live-client marker");
+                                marked.complete(null);
+                            }catch(Throwable failure){marked.completeExceptionally(failure);}
+                        });
+                        await(marked);
+                        getLogger().info("SMOKE_LIVE_MARKER level="+dh.getWorldInterface(id).getLevelKey()+" x="+x+" z="+z);
+                        // Use the actual production refresh pipeline; no direct probe packets.
+                        drainRefresh(dh,id,x,z);
+                        getLogger().info("SMOKE_LIVE_REFRESH_DRAINED x="+x+" z="+z);
+                    }catch(Throwable failure){getLogger().log(Level.SEVERE,"SMOKE_LIVE_FAIL",failure);}
+                });
+                return true;
+            }catch(Throwable failure){
+                getLogger().log(Level.SEVERE,"SMOKE_LIVE_FAIL",failure);return false;
+            }
+        });
     }
 
     @EventHandler public void onChunk(ChunkLoadEvent event){
