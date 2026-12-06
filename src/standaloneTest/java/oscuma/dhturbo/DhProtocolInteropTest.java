@@ -138,6 +138,15 @@ public final class DhProtocolInteropTest
         RemotePlayerConfigMessage inbound = receive(decoded, 4, RemotePlayerConfigMessage.class);
         this.handler.sendPluginMessage(PLAYER, inbound);
         bytesEqual(expected, this.lastSent, "DH config re-encoding");
+        for (var plan : no.jckf.dhsupport.core.enums.GeneratorPlan.values()) {
+            message.setGeneratorPlan(plan);
+            Object actual = decodeSent(message, 4, "base.SessionConfigMessage");
+            equal(plan.name(), call(field(actual, "config"), "getGeneratorPlan").toString(), "explicit generator plan");
+            byte[] wire = this.lastSent.clone();
+            RemotePlayerConfigMessage roundTrip = receive(actual, 4, RemotePlayerConfigMessage.class);
+            this.handler.sendPluginMessage(PLAYER, roundTrip);
+            bytesEqual(wire, this.lastSent, "generator plan round-trip " + plan);
+        }
     }
 
     private void requests() throws Exception

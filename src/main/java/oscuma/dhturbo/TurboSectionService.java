@@ -136,9 +136,8 @@ public final class TurboSectionService implements AutoCloseable {
         int cx0=Math.floorDiv(minX,16),cz0=Math.floorDiv(minZ,16);
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)states.add(context.world().getChunkGenerationStateAsync(cx0+x,cz0+z));
         await(CompletableFuture.allOf(states.toArray(CompletableFuture[]::new)));
-        for(var state:states)if(state.join()!=ChunkGenerationState.GENERATED&&state.join()!=ChunkGenerationState.NOT_GENERATED)
-            throw new IllegalStateException("Partial/outdated chunk; no generation allowed");
-        boolean fullyAbsent=states.stream().allMatch(state->state.join()==ChunkGenerationState.NOT_GENERATED);
+        for(var state:states)TurboChunkPolicy.requireSupported(state.join());
+        boolean fullyAbsent=states.stream().allMatch(state->TurboChunkPolicy.diskEligible(state.join()));
         TurboDiskCache cache=null;TurboDiskCache.Ticket ticket=null;
         if(fullyAbsent&&context.fingerprint()!=null&&!context.cacheFailed().get()){
             try{
@@ -176,7 +175,7 @@ public final class TurboSectionService implements AutoCloseable {
         var recheck=new ArrayList<CompletableFuture<ChunkGenerationState>>();
         for(var s:snapshots)if(s.chunk()==null)recheck.add(context.world().getChunkGenerationStateAsync(s.x(),s.z()));
         await(CompletableFuture.allOf(recheck.toArray(CompletableFuture[]::new)));
-        for(var state:recheck)if(state.join()!=ChunkGenerationState.NOT_GENERATED)throw new CancellationException("Chunk generation state changed");
+        for(var state:recheck)if(!TurboChunkPolicy.canPredict(state.join()))throw new CancellationException("Chunk generation state changed");
         if(worlds.get(key.world())!=context)throw new CancellationException("World changed");
         Encoder data=new Encoder(8192);lod.encode(data);
         Encoder beacons=new Encoder(16+lod.getBeacons().size()*16);beacons.writeCollection(lod.getBeacons());
@@ -214,8 +213,10 @@ public final class TurboSectionService implements AutoCloseable {
         }
     }
     private Snapshot read(Context c,int x,int z,ChunkGenerationState state){
-        if(state==ChunkGenerationState.NOT_GENERATED)return new Snapshot(x,z,null);
-        if(state!=ChunkGenerationState.GENERATED)throw new IllegalStateException("Partial/outdated chunk; no generation allowed");
+        TurboChunkPolicy.requireSupported(state);
+        // PARTIAL can require additional Minecraft generation even when load(generate=false) is used.
+        // Use a temporary visual prediction instead, never load or persist the incomplete chunk.
+        if(TurboChunkPolicy.canPredict(state))return new Snapshot(x,z,null);
         var capture=c.world().getChunkAtAsync(x,z,false).thenCompose(chunk->{
             if(chunk==null)return CompletableFuture.failedFuture(new IllegalStateException("Existing chunk unavailable"));
             return dh.getScheduler().runOnRegionThread(c.worldId(),x*16,z*16,()->{

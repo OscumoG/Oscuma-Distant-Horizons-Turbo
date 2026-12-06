@@ -45,6 +45,15 @@ public class RemotePlayerConfigMessage extends PluginMessage
 
     protected boolean distantGenerationEnabled;
 
+    private GeneratorPlan generatorPlan = GeneratorPlan.SURFACE_THEN_CHUNKS;
+
+    /** Retain the actual plan on the wire rather than converting all enabled plans into full generation. */
+    public void setGeneratorPlan(GeneratorPlan plan)
+    {
+        this.generatorPlan = java.util.Objects.requireNonNull(plan);
+        this.distantGenerationEnabled = plan.generationEnabled;
+    }
+
     protected int clientLodRequestConcurrencyLimit;
 
     protected boolean realTimeUpdatesEnabled;
@@ -77,6 +86,7 @@ public class RemotePlayerConfigMessage extends PluginMessage
 
     public void setDistantGenerationEnabled(boolean enabled)
     {
+        if (enabled && !this.generatorPlan.generationEnabled) this.generatorPlan = GeneratorPlan.SURFACE_THEN_CHUNKS;
         this.distantGenerationEnabled = enabled;
     }
 
@@ -188,8 +198,7 @@ public class RemotePlayerConfigMessage extends PluginMessage
     @Override
     public void encode(Encoder encoder)
     {
-        // Sent as the most permissive plan, so the client's own plan decides the generation mode.
-        encoder.writeByte((this.distantGenerationEnabled ? GeneratorPlan.SURFACE_THEN_CHUNKS : GeneratorPlan.DISABLED).ordinal());
+        encoder.writeByte((this.distantGenerationEnabled ? this.generatorPlan : GeneratorPlan.DISABLED).ordinal());
         encoder.writeInt(this.renderDistance);
 
         encoder.writeInt(this.borderCenterX);
@@ -211,7 +220,7 @@ public class RemotePlayerConfigMessage extends PluginMessage
     @Override
     public void decode(Decoder decoder)
     {
-        this.distantGenerationEnabled = GeneratorPlan.byOrdinal(decoder.readByte()).generationEnabled;
+        this.setGeneratorPlan(GeneratorPlan.byOrdinal(decoder.readByte()));
         this.renderDistance = decoder.readInt();
 
         this.borderCenterX = decoder.readInt();
@@ -232,7 +241,8 @@ public class RemotePlayerConfigMessage extends PluginMessage
 
     public void fromConfiguration(Configuration config)
     {
-        this.distantGenerationEnabled = config.getBool(DhsConfig.DISTANT_GENERATION_ENABLED);
+        this.setGeneratorPlan(config.getBool(DhsConfig.DISTANT_GENERATION_ENABLED, false)
+            ? GeneratorPlan.SURFACE_THEN_CHUNKS : GeneratorPlan.DISABLED);
         this.renderDistance = config.getInt(DhsConfig.RENDER_DISTANCE);
 
         Integer borderCenterX = config.getInt(DhsConfig.BORDER_CENTER_X);

@@ -11,13 +11,14 @@ The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and t
 | Existing complete chunks | Load with generation disabled, take snapshots on the owning region, and use the normal DHS builder. |
 | Mixed section | Real snapshot columns take precedence; only absent columns use detached terrain. |
 | Entirely absent section | Sample noise, material rules and optional virtual features without creating Minecraft chunks. |
-| Partial/outdated/unknown chunk status | Reject the request; Turbo does not fall back to generating the chunk. |
+| Partial chunk | Predict only its visual columns, without loading or completing it; never write this prediction to disk or SQLite. |
+| Outdated/unknown chunk status | Reject the request; Turbo does not upgrade saved world data or guess unknown state. |
 | Real terrain appears later | Invalidate cached/in-flight synthetic work, recheck generation state before delivery and rebuild from real snapshots. |
 | Client asks for a section larger than detail 6 | Return DH's `SECTION_REQUIRES_SPLITTING` response. The client requests children; direct coarse aggregation is not implemented. |
 
 Overworld uses a height-field approximation. Nether and End use full vertical density profiles, including Nether cavities, fluid and ceiling, and End islands with air beneath them. The vertical range, default block/fluid, biomes and skylight flag come from the registered generator/dimension. In 26.3 the vanilla End has `has_skylight: true`; this does not change its full-profile selection.
 
-Only the standard Bukkit Overworld/Nether/End environments with a `NoiseBasedChunkGenerator` and no custom Bukkit chunk generator are registered. Datapack-defined noise/material inputs are read from the active registries. Arbitrary plugin generation hooks or unsupported custom dimensions are not claimed as exact predictions. Synthetic columns remain marked **SURFACE**; real columns use the existing DHS generation steps.
+Only the standard Bukkit Overworld/Nether/End environments with a `NoiseBasedChunkGenerator` and no custom Bukkit chunk generator are registered. Datapack-defined noise/material inputs are read from the active registries. Arbitrary plugin generation hooks or unsupported custom dimensions are not claimed as exact predictions. Synthetic columns remain marked **SURFACE**; real columns use the existing DHS generation steps. Turbo-enabled worlds advertise DH 3.4's SURFACE_ONLY generator plan to avoid a redundant CHUNKS pass. On dimension changes the current world's negotiated plan is sent again.
 
 ### Vegetation and structures
 

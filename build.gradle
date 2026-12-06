@@ -176,3 +176,10 @@ tasks.register('testDhProtocolInterop', JavaExec) {
         args file(client).absolutePath
     }
 }
+
+tasks.register('testTurboChunkPolicy', JavaExec) {
+    dependsOn tasks.named('standaloneTestClasses')
+    classpath = sourceSets.standaloneTest.runtimeClasspath
+    mainClass = 'oscuma.dhturbo.TurboChunkPolicyTest'
+}
+tasks.named('testTurboCore') { dependsOn 'testTurboChunkPolicy' }

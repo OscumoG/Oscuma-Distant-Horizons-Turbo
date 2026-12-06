@@ -79,7 +79,16 @@ public class LodHandler
             Configuration config = world.getConfig();
             Configuration playerConfig = this.dhSupport.getPlayerConfiguration(requestMessage.getSender(), worldUuid);
 
-            if (!config.getBool(DhsConfig.DISTANT_GENERATION_ENABLED) || !playerConfig.getBool(DhsConfig.DISTANT_GENERATION_ENABLED)) {
+            if (playerConfig == null) {
+                ExceptionMessage exceptionMessage = new ExceptionMessage();
+                exceptionMessage.isResponseTo(requestMessage);
+                exceptionMessage.setTypeId(ExceptionMessage.TYPE_RATE_LIMITED);
+                exceptionMessage.setMessage("Session configuration not ready");
+                this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
+                return;
+            }
+
+            if (!config.getBool(DhsConfig.DISTANT_GENERATION_ENABLED, false) || !playerConfig.getBool(DhsConfig.DISTANT_GENERATION_ENABLED, false)) {
                 ExceptionMessage exceptionMessage = new ExceptionMessage();
                 exceptionMessage.isResponseTo(requestMessage);
                 exceptionMessage.setTypeId(ExceptionMessage.TYPE_SECTION_REQUIRES_SPLITTING);

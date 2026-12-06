@@ -21,6 +21,8 @@ package no.jckf.dhsupport.core.handler;
 import no.jckf.dhsupport.core.DhSupport;
 import no.jckf.dhsupport.core.configuration.Configuration;
 import no.jckf.dhsupport.core.configuration.DhsConfig;
+import no.jckf.dhsupport.core.enums.GeneratorPlan;
+import oscuma.dhturbo.TurboSectionService;
 import no.jckf.dhsupport.core.message.plugin.LevelInitMessage;
 import no.jckf.dhsupport.core.message.plugin.LevelInitRequestMessage;
 import no.jckf.dhsupport.core.message.plugin.RemotePlayerConfigMessage;
@@ -90,6 +92,12 @@ public class PlayerConfigHandler
             levelInitResponse.setLevelKey(world.getLevelKey());
             levelInitResponse.setTime(System.currentTimeMillis());
             this.pluginMessageHandler.sendPluginMessage(initRequestMessage.getSender(), levelInitResponse);
+            // The client uses a session-wide generation plan. Refresh it on dimension changes,
+            // but never let a request for another world change the current world's limits.
+            if (player.getWorld().getUID().equals(worldUuid)) {
+                this.sendConfig(player.getUniqueId(), world,
+                    this.dhSupport.getPlayerConfiguration(player.getUniqueId(), worldUuid));
+            }
         });
 
         this.pluginMessageHandler.getEventBus().registerHandler(RemotePlayerConfigMessage.class, (configMessage) -> {
@@ -170,10 +178,21 @@ public class PlayerConfigHandler
 
             this.dhSupport.setPlayerConfiguration(configMessage.getSender(), playerConfigurations);
 
-            RemotePlayerConfigMessage configResponse = new RemotePlayerConfigMessage();
-            configResponse.fromConfiguration(playerConfigurations.get(player.getWorld().getUID()));
-
-            this.pluginMessageHandler.sendPluginMessage(configMessage.getSender(), configResponse);
+            UUID currentWorld = player.getWorld().getUID();
+            this.sendConfig(configMessage.getSender(), this.dhSupport.getWorldInterface(currentWorld),
+                playerConfigurations.get(currentWorld));
         });
+    }
+
+    private void sendConfig(UUID player, WorldInterface world, Configuration config)
+    {
+        if (world == null || config == null) return;
+        RemotePlayerConfigMessage response = new RemotePlayerConfigMessage();
+        response.fromConfiguration(config);
+        // Legacy V1 data is read at SURFACE by DH 3.4. Do not advertise a CHUNKS pass
+        // that would cause an unmodified client to keep requesting the same prediction.
+        if (response.getDistantGenerationEnabled() && world.getConfig().getBool(TurboSectionService.ENABLED, false))
+            response.setGeneratorPlan(GeneratorPlan.SURFACE_ONLY);
+        this.pluginMessageHandler.sendPluginMessage(player, response);
     }
 }
