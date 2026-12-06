@@ -105,6 +105,10 @@ public class Protocol17Test extends TestCase
 
     public void testLargerSectionsRequestClientSplitting() throws Exception
     {
+        // Splitting is now conditional on the target world's Turbo settings.
+        this.support.getConfig().set(no.jckf.dhsupport.core.configuration.DhsConfig.LEVEL_KEY_PREFIX, "Oscuma_");
+        var world=new no.jckf.dhsupport.core.world.FakeWorldInterface("world",this.support.getConfig());
+        this.support.setWorldInterface(world.getId(),world);
         new LodHandler(this.support, this.handler).register();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
