@@ -82,6 +82,21 @@ public final class TurboDimensionSmoke {
         }
         for(Sample sample:endSamples)checkEnd(sample.decoded());
 
+        if(!dh.getWorldInterface(nether.getUID()).getConfig().getBool("turbo_structures",false)&&
+                !"replay".equalsIgnoreCase(dh.getWorldInterface(nether.getUID()).getConfig().getString("turbo_vegetation","approximate"))){
+            int coarseCaverns=0,coarseFloating=0,coarseVoid=0;
+            for(int detail=7;detail<=8;detail++){
+                int scale=1<<(detail-6);
+                var n=coarse(plugin,dh,nether,detail,new Position(4096/scale,4096/scale));
+                coarseCaverns+=checkNether(n,nether.getMinHeight(),nether.getMaxHeight())[0];
+                var e=coarse(plugin,dh,end,detail,new Position(136/scale,130/scale));
+                checkEnd(e);coarseFloating+=floatingColumns(e,end.getMinHeight());
+                var v=coarse(plugin,dh,end,detail,new Position(8/scale,8/scale));
+                checkEnd(v);coarseVoid+=(int)v.columns().stream().filter(c->c.stream().allMatch(r->air(r.mapping().block()))).count();
+            }
+            require(coarseCaverns>0&&coarseFloating>0&&coarseVoid>0,"Coarse profiles lost cavern/island/void topology");
+            owner.getLogger().info("SMOKE_DIMENSION_COARSE caverns="+coarseCaverns+" floating="+coarseFloating+" void="+coarseVoid);
+        }
         repeated(plugin,dh,nether,netherSamples.getFirst());
         repeated(plugin,dh,end,island);
         // Deliberate generation comes only after every synthetic request has passed its no-generation assertions.
@@ -114,6 +129,28 @@ public final class TurboDimensionSmoke {
         regionAbsent(world,position);
         require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),position.x(),position.z())),"Dimension synthetic data persisted to SQLite");
         return new Sample(position,model,decoded);
+    }
+
+    private static Decoded coarse(DhSupportBukkitPlugin plugin,DhSupport dh,World world,int detail,Position section)throws Exception{
+        int scale=1<<(detail-6);
+        for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
+            var leaf=new Position(section.x()*scale+x,section.z()*scale+z);
+            state(world,leaf,ChunkGenerationState.NOT_GENERATED);regionAbsent(world,leaf);
+        }
+        var pos=position(section);pos.setDetailLevel(detail);
+        var model=await(dh.getLod(world.getUID(),pos));
+        require(model.getDetailLevel()==detail,"Wrong coarse dimension detail");
+        var decoded=decode(plugin,model,world.getMaxHeight()-world.getMinHeight(),true);
+        require(all(decoded.steps(),GenerationStep.SURFACE.value),"Coarse dimension not synthetic");
+        boolean skyLight=world.hasSkyLight();
+        require(decoded.columns().stream().flatMap(Collection::stream).allMatch(r->skyLight
+                ? !air(r.mapping().block())||r.sky()==15 : r.sky()==0),"Coarse dimension skylight");
+        for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
+            var leaf=new Position(section.x()*scale+x,section.z()*scale+z);
+            state(world,leaf,ChunkGenerationState.NOT_GENERATED);regionAbsent(world,leaf);
+            require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),leaf.x(),leaf.z())),"Coarse dimension wrote SQLite");
+        }
+        return decoded;
     }
 
     private static int[] checkNether(Decoded decoded,int minY,int maxY){
@@ -179,7 +216,7 @@ public final class TurboDimensionSmoke {
     private static Decoded decode(DhSupportBukkitPlugin plugin,LodModel model,int height,boolean strict) throws Exception {
         try(var in=new DataInputStream(new ByteArrayInputStream(model.getData()))){
             long section=in.readLong();
-            require((section&255)==6&&((int)(section>>8)<<4>>4)==model.getX()&&((int)(section>>36)<<4>>4)==model.getZ(),"Wrong dimension section position");
+            require((section&255)==model.getDetailLevel()&&((int)(section>>8)<<4>>4)==model.getX()&&((int)(section>>36)<<4>>4)==model.getZ(),"Wrong dimension section position");
             in.readInt();byte[] raw=unpack(plugin,block(in));
             for(int i=0;i<4;i++)require(in.readInt()==0,"Unexpected adjacent dimension data");
             byte[] steps=unpack(plugin,block(in));require(steps.length==4096,"Wrong dimension step count");

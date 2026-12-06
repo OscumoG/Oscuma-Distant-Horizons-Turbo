@@ -130,7 +130,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             for(int detail=7;detail<=8;detail++){
                 int scale=1<<(detail-6);
                 try{
-                    await(dh.getLod(id,position(detail,Math.floorDiv(SX,scale),Math.floorDiv(SZ,scale))));
+                    awaitLod(dh,id,position(detail,Math.floorDiv(SX,scale),Math.floorDiv(SZ,scale)));
                     throw new IllegalStateException("Coarse prediction overwrote completed terrain");
                 }catch(ExecutionException expected){
                     Throwable cause=expected.getCause();
@@ -156,7 +156,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         require(generated>0&&generated<16,"Expected a genuinely mixed section");
         require(beforeMixed.stream().noneMatch(s->s==ChunkGenerationState.OUTDATED),"Unexpected outdated test chunk");
         unexpectedChunks.set(0);checkingSynthetic=true;
-        var mixed=decode(plugin,await(dh.getLod(id,position(SX,SZ))),height,false);
+        var mixed=decode(plugin,awaitLod(dh,id,position(SX,SZ)),height,false);
         checkingSynthetic=false;
         require(mixed.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Mixed section lost real marker");
         for(int x=0;x<64;x++)for(int z=0;z<64;z++){
@@ -179,7 +179,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         dh.touchLod(id,SX*64,SZ*64,"smoke mixed-to-real replacement");
         double realGenerationMs=ms(realStart);
         long lodStart=System.nanoTime();
-        LodModel real=await(dh.getLod(id,position(SX,SZ)));
+        LodModel real=awaitLod(dh,id,position(SX,SZ));
         double realLodMs=ms(lodStart);
         Decoded actual=decode(plugin,real,height,false);
         require(all(actual.steps(),GenerationStep.LIGHT.value),"Real chunk steps not LIGHT");
@@ -209,6 +209,26 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             }
             getLogger().info("SMOKE_COARSE detail="+detail+" width="+(64*scale)+" columns=4096");
         }
+        // The database has no detail key. A historical leaf inside a coarse footprint must force
+        // subdivision even when its real region files are absent. This fixture is test-only.
+        int fx=SX+64,fz=SZ+64;
+        var fixture=await(dh.getLod(id,position(fx,fz)));
+        require(await(dh.getLodRepository().saveLodAsync(id,fx,fz,fixture.getData(),fixture.getBeacons(),LodModel.VERSION))!=null,"Could not write disposable legacy fixture");
+        try{
+            for(int detail=7;detail<=8;detail++){
+                int scale=1<<(detail-6);
+                try{
+                    awaitLod(dh,id,position(detail,Math.floorDiv(fx,scale),Math.floorDiv(fz,scale)));
+                    throw new IllegalStateException("Coarse request ignored legacy database row");
+                }catch(ExecutionException expected){
+                    Throwable cause=expected.getCause();
+                    while(cause instanceof CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                    require(cause instanceof oscuma.dhturbo.TurboSectionService.SplitRequired,"Wrong database fallback "+cause);
+                }
+            }
+        }finally{require(await(dh.getLodRepository().deleteLodAsync(id,fx,fz)),"Could not remove disposable legacy fixture");}
+        state(world,fx,fz,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,fx,fz);
+        getLogger().info("SMOKE_COARSE_SPLIT legacy_database=true");
     }
 
     private void concurrentSynthetic(World world,UUID id,DhSupport dh,DhSupportBukkitPlugin plugin,Path folder,int height)throws Exception{
@@ -407,6 +427,20 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
     private static SectionPosition position(int detail,int x,int z){var p=new SectionPosition();p.setDetailLevel(detail);p.setX(x);p.setZ(z);return p;}
     private static boolean all(byte[] data,int value){for(byte b:data)if(Byte.toUnsignedInt(b)!=value)return false;return true;}
     private static double ms(long start){return (System.nanoTime()-start)/1e6;}
+    private static LodModel awaitLod(DhSupport dh,UUID id,SectionPosition position)throws Exception{
+        // Invalidation is deliberately fail-closed. Mirror the client's bounded retry after an
+        // asynchronous generation event, while retaining all state/marker/no-write assertions.
+        for(int attempt=0;attempt<4;attempt++){
+            try{return await(dh.getLod(id,position));}
+            catch(ExecutionException failure){
+                Throwable cause=failure.getCause();
+                while(cause instanceof CompletionException&&cause.getCause()!=null)cause=cause.getCause();
+                if(!(cause instanceof CancellationException)||attempt==3)throw failure;
+            }catch(CancellationException failure){if(attempt==3)throw failure;}
+            Thread.sleep(100);
+        }
+        throw new AssertionError("Unreachable LOD retry");
+    }
     private static <T>T await(CompletableFuture<T> f)throws Exception{return f.get(120,TimeUnit.SECONDS);}
     private static void require(boolean ok,String message){if(!ok)throw new IllegalStateException(message);}
 }
