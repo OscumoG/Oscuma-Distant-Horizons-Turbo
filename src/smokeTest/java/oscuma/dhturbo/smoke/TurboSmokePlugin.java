@@ -209,16 +209,37 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         int tested=0;
         int verifiedX=0,verifiedZ=0;
         Decoded firstStructure=null;
-        // Include a terrain-adapting village, not just any non-air structure column.
-        for(int i=0;i<48&&(!dh.getTurboStructureStats(id).renderedTypes().containsAll(Set.of("minecraft:village_plains","minecraft:ocean_ruin_warm"))||firstStructure==null);i++){
-            int x=4608+i*8,z=4608+(i%4)*8;
+        // Keep the original deterministic sample, then inspect adjacent sections. A structure
+        // whose start was found within the search margin can lie entirely outside the sampled
+        // 64x64 section; zero replay errors alone do not establish that its overlay was tested.
+        // This is a bounded test-only search in the disposable seeded world, not a generation fallback.
+        record Probe(int x,int z){}
+        var candidates=new LinkedHashSet<Probe>();
+        for(int i=0;i<48;i++)candidates.add(new Probe(4608+i*8,4608+(i%4)*8));
+        for(int i=0;i<48;i++){
+            int centerX=4608+i*8,centerZ=4608+(i%4)*8;
+            for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++)
+                candidates.add(new Probe(centerX+dx,centerZ+dz));
+        }
+        var requiredTypes=Set.of("minecraft:village_plains","minecraft:ocean_ruin_warm");
+        for(var probe:candidates){
+            if(firstStructure!=null&&dh.getTurboStructureStats(id).renderedTypes().containsAll(requiredTypes))break;
+            int x=probe.x(),z=probe.z();
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
-            long before=dh.getTurboStructureStats(id).paintedColumns();
+            var beforeStats=dh.getTurboStructureStats(id);
+            long before=beforeStats.paintedColumns();
             var m=await(dh.getLod(id,position(x,z)));
             var decoded=decode(plugin,m,height,true);
             require(all(decoded.steps(),GenerationStep.SURFACE.value),"Structure tile not synthetic");
-            if(dh.getTurboStructureStats(id).paintedColumns()>before){
-                firstStructure=decoded;verifiedX=x;verifiedZ=z;
+            var afterStats=dh.getTurboStructureStats(id);
+            if(afterStats.paintedColumns()>before){
+                var newTypes=new TreeSet<>(afterStats.renderedTypes());
+                newTypes.removeAll(beforeStats.renderedTypes());
+                if(!newTypes.isEmpty())getLogger().info("SMOKE_STRUCTURE_FOUND section="+x+","+z+" types="+newTypes+" painted_delta="+(afterStats.paintedColumns()-before));
+                // Prefer a warm ocean ruin for the deterministic repeat check once found.
+                if(firstStructure==null||!beforeStats.renderedTypes().contains("minecraft:ocean_ruin_warm")){
+                    firstStructure=decoded;verifiedX=x;verifiedZ=z;
+                }
             }
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
             require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure tile wrote SQLite");
