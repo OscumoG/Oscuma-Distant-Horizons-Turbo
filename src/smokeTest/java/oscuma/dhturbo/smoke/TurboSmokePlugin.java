@@ -176,9 +176,10 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
 
         // Deliberate real generation AFTER proving the synthetic phase caused zero generation.
         long realStart=System.nanoTime();
-        // Pin a single deliberately generated chunk. Its neighbors may be PARTIAL or NOT_GENERATED.
-        // A mixed request must not complete them just to get LOD data.
-        pinGenerated(world,SX*4,SZ*4);
+        // A plugin ticket is an entity-ticking ticket. Its two-chunk FULL halo can finish
+        // asynchronously, independently of Turbo. Deliberately finish the 3x3 intersection
+        // of that halo with the corner of this section before recording the no-generation baseline.
+        prepareMixedFixture(world,SX,SZ);
         if(!dh.getWorldInterface(id).getConfig().getBool("turbo_structures",false)&&
             !"replay".equalsIgnoreCase(dh.getWorldInterface(id).getConfig().getString("turbo_vegetation","approximate"))){
             dh.touchLod(id,SX*64,SZ*64,"smoke invalidate ancestors");
@@ -210,7 +211,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         var beforeMixed=stableChunkStates(world,SX,SZ);
         long partial=beforeMixed.stream().filter(s->s==ChunkGenerationState.PARTIAL).count();
         long generated=beforeMixed.stream().filter(s->s==ChunkGenerationState.GENERATED).count();
-        require(generated>0&&generated<16,"Expected a genuinely mixed section");
+        require(generated==9&&partial>0,"Expected the deliberately completed 3x3 and incomplete neighbours: "+beforeMixed);
         require(beforeMixed.stream().noneMatch(s->s==ChunkGenerationState.OUTDATED),"Unexpected outdated test chunk");
         unexpectedChunks.set(0);checkingSynthetic=true;
         var mixed=decode(plugin,awaitLod(dh,id,position(SX,SZ)),height,false);
@@ -263,7 +264,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         var old=await(dh.getLod(id,position(SX,SZ)));
         require(await(dh.getLodRepository().saveLodAsync(id,SX,SZ,old.getData(),old.getBeacons(),LodModel.VERSION))!=null,
             "Could not insert disposable historical fixture");
-        pinGenerated(world,SX*4,SZ*4);
+        prepareMixedFixture(world,SX,SZ);
         var marker=new CompletableFuture<Void>();
         getServer().getRegionScheduler().execute(this,world,SX*4,SZ*4,()->{
             try{
@@ -274,8 +275,9 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         });
         await(marker);
         var before=stableChunkStates(world,SX,SZ);
-        require(before.getFirst()==ChunkGenerationState.GENERATED&&before.stream().anyMatch(s->s==ChunkGenerationState.PARTIAL),
-            "Expected a mixed legacy fixture");
+        require(before.getFirst()==ChunkGenerationState.GENERATED&&
+            before.stream().filter(s->s==ChunkGenerationState.GENERATED).count()==9&&
+            before.stream().anyMatch(s->s==ChunkGenerationState.PARTIAL),"Expected a mixed legacy fixture: "+before);
         long sampled=dh.getTurboVegetationStats(id).approximateTiles();
         drainRefresh(dh,id,SX,SZ);
         var retained=await(dh.getLodRepository().loadLodAsync(id,SX,SZ));
@@ -520,6 +522,23 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             return stream.readAllBytes();
         }
     }
+    private void prepareMixedFixture(World world,int sx,int sz)throws Exception{
+        int cx=sx*4,cz=sz*4;
+        pinGenerated(world,cx,cz);
+        // Explicitly finish only the expected ticket halo. Do not add tickets to those neighbours:
+        // doing so would extend the halo and destroy the partial-state fixture.
+        for(int dx=0;dx<3;dx++)for(int dz=0;dz<3;dz++)
+            if(dx!=0||dz!=0)require(await(world.getChunkAtAsync(cx+dx,cz+dz,true))!=null,"Missing deliberate halo chunk");
+        var stable=stableChunkStates(world,sx,sz);
+        for(int dx=0;dx<4;dx++)for(int dz=0;dz<4;dz++){
+            var status=stable.get(dx*4+dz);
+            if(dx<3&&dz<3)require(status==ChunkGenerationState.GENERATED,"Deliberate ticket halo did not finish: "+stable);
+            else require(status==ChunkGenerationState.PARTIAL||status==ChunkGenerationState.NOT_GENERATED,
+                "Incomplete fixture unexpectedly completed before Turbo: "+stable);
+        }
+        getLogger().info("SMOKE_MIXED_FIXTURE explicit_full=9 incomplete=7 states="+stable);
+    }
+
     private void pinGenerated(World world,int cx,int cz)throws Exception{
         require(await(world.getChunkAtAsync(cx,cz,true))!=null,"Baseline chunk unavailable");
         var pinned=new CompletableFuture<Void>();
