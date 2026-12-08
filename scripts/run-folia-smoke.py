@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import zipfile
 import pathlib
 import queue
@@ -24,23 +25,32 @@ p.add_argument("--dimensions",action="store_true")
 p.add_argument("--extra-dimension", action="append", default=[], metavar="NAMESPACE:PATH",
                help="Include a named datapack dimension in the benchmark")
 p.add_argument("--pressure",action="store_true")
+p.add_argument("--prefetch",action="store_true",help="Verify bounded progressive preparation, durable reuse and foreground priority")
 p.add_argument("--legacy",action="store_true",help="Verify mixed historical-row retention and atomic complete replacement")
-p.add_argument("--cache",action="store_true",help="Verify restart reuse and same-pack content invalidation")
+p.add_argument("--cache",action="store_true",help="Verify SQLite restart reuse and same-pack content invalidation")
+p.add_argument("--fingerprint",choices=["baseline","persistence"],
+               help="Check the original large-resource failure or final hash/commit/restart with the pinned NBT fixture")
 p.add_argument("--benchmark", choices=["legacy", "turbo"],
                help="Measure cold LOD requests through the selected production code path in a fresh world")
-p.add_argument("--concurrency", type=int, choices=range(1, 9), default=4)
-p.add_argument("--sections", type=int, choices=range(4, 33), default=16)
+p.add_argument("--concurrency", type=int, choices=range(1, 129), default=4)
+p.add_argument("--sections", type=int, choices=range(4, 129), default=16)
 p.add_argument("--datapack", type=pathlib.Path, action="append", default=[],
                help="Copy a ZIP datapack into the disposable world, in the supplied load order")
 p.add_argument("--worldgen-plugin", type=pathlib.Path, action="append", default=[],
                help="Copy a locally supplied world-generation plugin into the disposable server")
 p.add_argument("--server-cache",type=pathlib.Path,help="Reuse checksum-verified Paperclip vanilla downloads")
+p.add_argument("--server-runtime",type=pathlib.Path,
+               help="Copy only libraries and versions from an existing test runtime for offline execution")
 p.add_argument("--port",type=int,default=25581)
 a = p.parse_args()
-if a.benchmark and (a.pressure or a.legacy or a.cache or a.structures or a.vegetation != "approximate"):
+if a.benchmark and (a.pressure or a.prefetch or a.legacy or a.cache or a.fingerprint or a.structures or a.vegetation != "approximate"):
     p.error("Benchmark mode uses the same conservative settings in both runs")
-if (a.datapack or a.worldgen_plugin) and not a.benchmark:
-    p.error("Custom world generation requires benchmark mode; smoke fixtures use pinned vanilla terrain")
+if (a.datapack or a.worldgen_plugin) and not (a.benchmark or a.fingerprint):
+    p.error("Custom resources require benchmark or fingerprint mode; other smoke fixtures use pinned vanilla terrain")
+if a.fingerprint and (a.pressure or a.prefetch or a.legacy or a.cache or a.structures or a.worldgen_plugin or a.dimensions):
+    p.error("Fingerprint mode uses the isolated structure-only datapack fixture")
+if a.fingerprint and len(a.datapack)!=1:
+    p.error("Fingerprint mode requires exactly one pinned structure-only fixture --datapack")
 for dimension in a.extra_dimension:
     if (not a.benchmark or not re.fullmatch(r"[a-z0-9_.-]+:[a-z0-9_./-]+", dimension)
             or any(part in ("", ".", "..") for part in re.split(r"[:/]", dimension))):
@@ -55,6 +65,8 @@ for inputs, suffix in ((a.datapack, ".zip"), (a.worldgen_plugin, ".jar")):
         p.error("Use unique, existing " + suffix + " files with no commas or newlines in their names")
 if any(file.name in ("OscumaTurbo.jar", "OscumaTurboSmoke.jar") for file in a.worldgen_plugin):
     p.error("A world-generation plugin would overwrite a test JAR")
+if a.server_runtime and any(not (a.server_runtime / name).is_dir() for name in ("libraries", "versions")):
+    p.error("--server-runtime must contain libraries and versions directories")
 
 
 def set_root_setting(config, key, value):
@@ -78,6 +90,9 @@ if work.exists():
 work.mkdir(parents=True)
 if a.server_cache:
     shutil.copytree(a.server_cache.resolve(),work / "cache")
+if a.server_runtime:
+    for name in ("libraries", "versions"):
+        shutil.copytree(a.server_runtime.resolve() / name, work / name)
 plugins = work / "plugins"
 (plugins / "DHSupport").mkdir(parents=True)
 shutil.copy2(a.plugin.resolve(), plugins / "OscumaTurbo.jar")
@@ -92,7 +107,7 @@ if a.pressure:
     config = set_root_setting(config, "turbo_cpu_limit_percent", "0")
 config = set_root_setting(config, "turbo_vegetation", a.vegetation)
 config = set_root_setting(config, "turbo_structures", str(a.structures).lower())
-config = set_root_setting(config, "turbo_disk_cache", str(a.cache).lower())
+config = set_root_setting(config, "turbo_persist_lods", "true")
 config = set_root_setting(config, "generate_new_chunks", str(a.benchmark == "legacy").lower())
 config = set_root_setting(config, "check_for_updates", "false")
 config = set_root_setting(config, "database_path", '"{datadir}/data.sqlite"')
@@ -116,14 +131,18 @@ enabled_packs = ",".join(["vanilla", *("file/" + pack.name for pack in a.datapac
 def run(phase=None):
     log = work / ("smoke-"+phase+"-console.log" if phase else "smoke-console.log")
     flags = ["-Doscuma.turbo.smoke=true", "-Doscuma.turbo.dimensions="+str(a.dimensions).lower(),
-             "-Doscuma.turbo.pressure="+str(a.pressure).lower(), "-Doscuma.turbo.legacy="+str(a.legacy).lower()]
-    if phase: flags.append("-Doscuma.turbo.cache_phase="+phase)
+             "-Doscuma.turbo.pressure="+str(a.pressure).lower(), "-Doscuma.turbo.legacy="+str(a.legacy).lower(),
+             "-Doscuma.turbo.prefetch="+str(a.prefetch).lower()]
+    if phase:
+        flag="large_fingerprint" if a.fingerprint else "cache_phase"
+        flags.append("-Doscuma.turbo."+flag+"="+phase)
     if a.benchmark:
         flags.extend([f"-Doscuma.turbo.benchmark={a.benchmark}",
                       f"-Doscuma.turbo.benchmark.sections={a.sections}",
                       f"-Doscuma.turbo.benchmark.concurrency={a.concurrency}",
                       "-Doscuma.turbo.extra_dimensions=" + ",".join(a.extra_dimension)])
-    proc = subprocess.Popen(["java", "-Xms1G", "-Xmx3G", *flags, "-jar", str(a.server.resolve()), "nogui"],
+    heap=["-Xms512M","-Xmx2G"] if a.fingerprint else ["-Xms1G","-Xmx3G"]
+    proc = subprocess.Popen(["java", *heap, *flags, "-jar", str(a.server.resolve()), "nogui"],
                             cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", bufsize=1)
     lines = queue.Queue()
@@ -173,7 +192,10 @@ def datapack_format():
             continue
     raise SystemExit("Cannot read datapack format from the running server's version metadata")
 
-if a.cache:
+if a.fingerprint:
+    for phase in (["baseline"] if a.fingerprint=="baseline" else ["write","read"]):
+        run(phase)
+elif a.cache:
     run("write")
     run("read")
     pack = work / "oscuma-turbo-smoke" / "datapacks" / "oscuma-cache-identity"
@@ -188,6 +210,25 @@ if a.cache:
     run("pack-change")
 else:
     run()
+if a.fingerprint:
+    phases=["baseline"] if a.fingerprint=="baseline" else ["write","read"]
+    results=[]
+    for phase in phases:
+        text=(work/("smoke-"+phase+"-console.log")).read_text(errors="replace")
+        rows=[json.loads(line.split("SMOKE_LARGE_FINGERPRINT ",1)[1]) for line in text.splitlines()
+              if "SMOKE_LARGE_FINGERPRINT " in line]
+        if len(rows)!=1: raise SystemExit("Missing large fingerprint result for "+phase)
+        results.extend(rows)
+    def sha(path):
+        with path.open("rb") as stream:return hashlib.file_digest(stream,"sha256").hexdigest()
+    record={"candidate_sha256":sha(a.plugin),"probe_sha256":sha(a.probe),"fixture_sha256":sha(a.datapack[0]),
+            "server_sha256":sha(a.server),"java_tool_options":os.environ.get("JAVA_TOOL_OPTIONS",""),
+            "results":results,"scope":"Large real NBT regression; no speed benchmark"}
+    (work/"fingerprint.json").write_text(json.dumps(record,indent=2)+"\n")
+    if any(path.parent.name=="region" for path in world.rglob("r.512.512.mca")):
+        raise SystemExit("Fingerprint fixture generated a target region file")
+    print("SMOKE_FINGERPRINT_PHASES_PASS no_generated_region=true",flush=True)
+    raise SystemExit(0)
 if a.benchmark:
     def digest(file):
         with file.open("rb") as stream:
@@ -200,9 +241,10 @@ if a.benchmark:
     if a.dimensions:
         dimensions += ["minecraft:the_nether", "minecraft:the_end"]
     dimensions += a.extra_dimension
-    if [result["dimension"] for result in results] != dimensions:
+    if [result["dimension"] for result in results if result.get("phase", "cold") == "cold"] != dimensions:
         raise SystemExit(f"Benchmark results did not cover the requested dimensions: {dimensions}")
-    for result, dimension in zip(results, dimensions):
+    for result in results:
+        dimension = result["dimension"]
         namespace, name = dimension.split(":")
         region_dir = world / "dimensions" / namespace / name / "region"
         benchmark_regions = [region for z in (511, 512, 513) for region in region_dir.glob(f"r.*.{z}.mca")]
@@ -213,6 +255,11 @@ if a.benchmark:
     report = {
         "mode": a.benchmark, "seed": 9172317, "server_sha256": digest(a.server),
         "candidate_sha256": digest(a.plugin), "probe_sha256": digest(a.probe), "results": results,
+        "effective_config_sha256": digest(plugins / "DHSupport" / "config.yml"),
+        "java_tool_options": os.environ.get("JAVA_TOOL_OPTIONS", ""),
+        "measurement_scope": "Server request to completed LOD; no network or graphical client",
+        "load_guard_enabled": a.pressure,
+        "sections_per_phase": a.sections, "request_concurrency": a.concurrency,
         "datapacks": [{"name": p.name, "sha256": digest(p)} for p in a.datapack],
         "worldgen_plugins": [{"name": p.name, "sha256": digest(p)} for p in a.worldgen_plugin],
         "database_size_bytes": database.stat().st_size if database.is_file() else 0,

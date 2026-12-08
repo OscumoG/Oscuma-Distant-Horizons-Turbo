@@ -18,7 +18,6 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Grass and flowers on distant ground. Distant Horizons does not draw plants as blocks: it tints the block under them
@@ -29,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * fields and flower forest patches appear where the game puts them.
  */
 public final class GroundCover {
-    private static final Map<Holder<Biome>, Cover> CACHE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final ThreadLocal<Map<Holder<Biome>, Cover>> CACHE = ThreadLocal.withInitial(java.util.WeakHashMap::new);
     private static final BlockState SHORT_GRASS = Blocks.SHORT_GRASS.defaultBlockState();
     private static final BlockState FERN = Blocks.FERN.defaultBlockState();
     private static final BlockState DEAD_BUSH = Blocks.DEAD_BUSH.defaultBlockState();
@@ -59,7 +58,9 @@ public final class GroundCover {
     @Nullable
     public static BlockState at(long seed, int x, int y, int z, Holder<Biome> biome, Holder<Biome> levelBiome,
                                 BlockState ground) {
-        Cover cover = CACHE.computeIfAbsent(levelBiome, key -> create(biome, levelBiome));
+        var cache=CACHE.get();
+        if(cache.size()>=4096)cache.clear();
+        Cover cover = cache.computeIfAbsent(levelBiome, key -> create(biome, levelBiome));
         Block block = ground.getBlock();
         long hash = FakeTrees.hash(seed ^ 0x5DEECE66DL, x, z);
         double roll = (hash >>> 40) / (double) (1L << 24);

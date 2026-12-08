@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'no.jckf.dhs'
-version = 'v0.2.6'
+version = 'v0.2.10'
 description = 'Distant Horizons Support'
 
 java {
@@ -116,6 +116,7 @@ sourceSets {
         runtimeClasspath += output + sourceSets.main.output + configurations.runtimeClasspath + configurations.compileClasspath
     }
 }
+dependencies { standaloneTestRuntimeOnly 'org.xerial:sqlite-jdbc:3.49.1.0' }
 tasks.register('testHybridLod', JavaExec) {
     dependsOn tasks.named('standaloneTestClasses')
     classpath = sourceSets.standaloneTest.runtimeClasspath
@@ -183,3 +184,12 @@ tasks.register('testTurboChunkPolicy', JavaExec) {
     mainClass = 'oscuma.dhturbo.TurboChunkPolicyTest'
 }
 tasks.named('testTurboCore') { dependsOn 'testTurboChunkPolicy' }
+
+['AsyncBatch', 'TurboSqlitePersistence', 'RemoteWorldBorder', 'TurboPipeline', 'TurboWorldBorder', 'CachedBiomeLookup', 'HybridEncodingEquivalence', 'TurboPrefetchPlanner', 'TurboCoarseSourcePolicy', 'TurboFingerprintBudget'].each { testName ->
+    tasks.register("test${testName}", JavaExec) {
+        dependsOn tasks.named('standaloneTestClasses')
+        classpath = sourceSets.standaloneTest.runtimeClasspath
+        mainClass = "oscuma.dhturbo.${testName}Test"
+    }
+    tasks.named('testTurboCore') { dependsOn "test${testName}" }
+}

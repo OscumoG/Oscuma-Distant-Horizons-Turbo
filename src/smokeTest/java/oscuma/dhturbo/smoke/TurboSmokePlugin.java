@@ -71,7 +71,17 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                                     TurboBenchmarkSmoke.run(this,plugin,dh,target,benchmark);
                                 }
                             }
-                        }else if(System.getProperty("oscuma.turbo.cache_phase")!=null)
+                        }else if(System.getProperty("oscuma.turbo.large_fingerprint")!=null)
+                            TurboLargeFingerprintSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.large_fingerprint"));
+                        else if(System.getProperty("oscuma.turbo.fingerprint_baseline")!=null)
+                            TurboFingerprintSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.fingerprint_baseline"));
+                        else if(System.getProperty("oscuma.turbo.mixed_equivalence")!=null)
+                            TurboMixedEquivalenceSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.mixed_equivalence"));
+                        else if(Boolean.getBoolean("oscuma.turbo.prefetch"))
+                            TurboPrefetchSmoke.run(this,plugin,dh,world);
+                        else if(System.getProperty("oscuma.turbo.sqlite_phase")!=null)
+                            TurboSqliteSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.sqlite_phase"));
+                        else if(System.getProperty("oscuma.turbo.cache_phase")!=null)
                             TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));
                         else if(Boolean.getBoolean("oscuma.turbo.pressure"))TurboPressureSmoke.run(this,dh,world);
                         else if(Boolean.getBoolean("oscuma.turbo.legacy"))runLegacyTest(world,id,dh,plugin,folder,minY,maxY);
@@ -231,8 +241,8 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
         require(unexpectedChunks.get()==0,"A synthetic request generated real chunks");
         assertRegionAbsent(folder,SX,SZ);assertRegionAbsent(folder,NX,NZ);
-        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Unexpected synthetic SQLite row");
-        require(!await(dh.getLodRepository().lodExistsAsync(id,NX,NZ)),"Unexpected synthetic SQLite row");
+        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Synthetic prediction entered authoritative lods");
+        require(!await(dh.getLodRepository().lodExistsAsync(id,NX,NZ)),"Synthetic prediction entered authoritative lods");
         checkingSynthetic=false;
         getLogger().info(String.format(Locale.ROOT,
                 "SMOKE_SYNTHETIC sections=2 columns=8192 chunks_unchanged=32 new_chunk_events=0 mca_files=0 first_ms=%.2f next_ms=%.2f cache_ms=%.2f bytes=%d",
@@ -316,7 +326,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                 ": expected "+expected+" got "+actualSteps.get(i));
         }
         require(unexpectedChunks.get()==0,"Mixed LOD caused a real chunk load");
-        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Mixed prediction entered SQLite");
+        require(!await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Mixed prediction entered authoritative lods");
         getLogger().info("SMOKE_MIXED generated="+generated+" partial="+partial+" predictions="+(16-generated)+" new_chunk_events=0");
         // Deliberately complete the remaining chunks; pin them so status checks cannot race an unload/save gap.
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)if(x!=0||z!=0)
@@ -331,9 +341,12 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         require(all(actual.steps(),GenerationStep.LIGHT.value),"Real chunk steps not LIGHT");
         require(actual.mappings().stream().anyMatch(m->m.contains("_DH-BSW_minecraft:diamond_block")),"Real marker missing; stale synthetic LOD");
         require(!Arrays.equals(positive.getData(),real.getData()),"Real terrain failed to replace synthetic data");
+        require(await(dh.getLodRepository().lodExistsAsync(id,SX,SZ)),"Fully real section was not saved in lods");
+        var storedReal=await(dh.getLodRepository().loadLodAsync(id,SX,SZ));
+        require(storedReal!=null&&Arrays.equals(real.getData(),storedReal.getData()),"Saved real section has different bytes");
         state(world,NX,NZ,ChunkGenerationState.NOT_GENERATED);
         assertRegionAbsent(folder,NX,NZ);
-        getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true",realGenerationMs,realLodMs));
+        getLogger().info(String.format(Locale.ROOT,"SMOKE_REAL generation_ms=%.2f lod_ms=%.2f real_chunks=16 replacement=true authoritative_persisted=true",realGenerationMs,realLodMs));
     }
 
     /** A failed/mixed refresh cannot erase historical rows, and a complete refresh atomically replaces one. */
@@ -407,11 +420,11 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
                 state(world,sx*scale+x,sz*scale+z,ChunkGenerationState.NOT_GENERATED);
                 assertRegionAbsent(folder,sx*scale+x,sz*scale+z);
-                require(!await(dh.getLodRepository().lodExistsAsync(id,sx*scale+x,sz*scale+z)),"Coarse wrote leaf database");
+                require(!await(dh.getLodRepository().lodExistsAsync(id,sx*scale+x,sz*scale+z)),"Coarse prediction entered authoritative lods");
             }
             getLogger().info("SMOKE_COARSE detail="+detail+" width="+(64*scale)+" columns=4096");
         }
-        // The database has no detail key. A historical leaf inside a coarse footprint must force
+        // The legacy lods table has no detail key. A historical leaf inside a coarse footprint must force
         // subdivision even when its real region files are absent. This fixture is test-only.
         int fx=SX+64,fz=SZ+64;
         var fixture=await(dh.getLod(id,position(fx,fz)));
@@ -468,7 +481,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
         for(int i=0;i<count;i++){
             state(world,baseX+i*8,baseZ,ChunkGenerationState.NOT_GENERATED);
             assertRegionAbsent(folder,baseX+i*8,baseZ);
-            require(!await(dh.getLodRepository().lodExistsAsync(id,baseX+i*8,baseZ)),"Concurrent synthetic SQLite row");
+            require(!await(dh.getLodRepository().lodExistsAsync(id,baseX+i*8,baseZ)),"Concurrent prediction entered authoritative lods");
         }
         require(treeMaterials+plantMaterials>0,"No vegetation materials across eight cold sections");
         getLogger().info("SMOKE_VEGETATION_MATERIALS trees="+treeMaterials+" plants="+plantMaterials);
@@ -522,7 +535,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             if(probe.type().equals("minecraft:village_plains"))
                 require(afterStats.adaptedColumns()>beforeStats.adaptedColumns(),"Village did not adapt terrain");
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
-            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure tile wrote SQLite");
+            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Structure prediction entered authoritative lods");
             getLogger().info("SMOKE_STRUCTURE_FOUND section="+x+","+z+" type="+probe.type()+" painted_delta="+(afterStats.paintedColumns()-beforeStats.paintedColumns()));
 
             // Force fresh LOD assembly for both regression fixtures; the structure geometry
@@ -532,7 +545,7 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
             require(Arrays.equals(decoded.raw(),repeated.raw())&&decoded.mappings().equals(repeated.mappings())
                     &&Arrays.equals(decoded.steps(),repeated.steps()),"Structure tile changed on repeat assembly: "+probe.type());
             state(world,x,z,ChunkGenerationState.NOT_GENERATED);assertRegionAbsent(folder,x,z);
-            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Repeated structure tile wrote SQLite");
+            require(!await(dh.getLodRepository().lodExistsAsync(id,x,z)),"Repeated structure prediction entered authoritative lods");
             getLogger().info("SMOKE_STRUCTURE_REPEAT type="+probe.type()+" deterministic_assembly=true");
         }
         var stats=dh.getTurboStructureStats(id);

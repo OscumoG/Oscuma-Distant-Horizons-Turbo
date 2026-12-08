@@ -40,6 +40,52 @@ Primary code: [FullDataSourceV2DTO](https://gitlab.com/jeseibel/distant-horizons
 
 The plugin serves detail 6 and can directly sample details 7–8 when the entire footprint is prediction-only. For existing terrain, stored leaf data, exact feature replay, border crossings or other details it responds with `SectionRequiresSplittingException`. DH's [AbstractFullDataNetworkRequestQueue](https://gitlab.com/jeseibel/distant-horizons-core/-/blob/121e6ca29bd771fe03a603d120b74b68c3f20ba9/core/src/main/java/com/seibel/distanthorizons/core/multiplayer/client/AbstractFullDataNetworkRequestQueue.java) handles this response by splitting the request. Direct delivery uses the same V1 reader with a wider packed section position; the original-codec test covers 4096 columns at each supported detail. Multiresolution delivery is an optimization, not a prerequisite of protocol 17.
 
+## Progressive surface requests and client configuration
+
+The pinned 3.4.0 release uses `EDhApiGeneratorPlan`; old instructions mentioning
+`enableNSizedGeneration` or `upsampleLowerDetailLodsToFillHoles` do not describe this
+release's configuration. The wire ordinals are `SURFACE_THEN_CHUNKS = 0`,
+`SURFACE_ONLY = 1`, `CHUNKS_ONLY = 2` and `DISABLED = 3`. Both surface plans enable
+coarse surface requests. In multiplayer, `RemoteFullDataSourceProvider` uses the
+server session's plan.
+
+Turbo advertises `SURFACE_ONLY`. This is significant for the legacy V1 payload:
+the official reader converts its generation steps to `SURFACE`, while
+`SURFACE_THEN_CHUNKS` requires `FEATURES` at detail 6. Advertising that second
+pass could cause the client to request the same surface again. With
+`SURFACE_ONLY`, the required generation step is `SURFACE` and upstream's
+`WorldGenUtil.regenAllowed` returns false. This does not disable ordinary
+real-time updates or prevent authoritative chunks from replacing predictions.
+
+For a requested coarse response, `AbstractFullDataNetworkRequestQueue` enables
+`applyToChildren` when the returned section detail is above 6 and
+`applyToParent` below 18. The unsolicited `FullDataPartialUpdateMessage` handler
+does not add those flags. Therefore this implementation answers the requested
+position and prewarms matching coarse positions; it does not assume that an
+unsolicited parent section is equivalent to a requested child or that it can
+satisfy that child's request.
+
+These behaviors were checked in the unmodified, hash-pinned 3.4.0 release's
+`EDhApiGeneratorPlan`, `RemoteFullDataSourceProvider`,
+`GeneratedFullDataSourceProvider`, `WorldGenUtil`,
+`AbstractFullDataNetworkRequestQueue`, and `DhClientLevel` classes. The codec
+suite also round-trips all four plan ordinals through that release.
+
+### Throughput units
+
+At detail 6, one LOD section has 4,096 columns over 64 × 64 blocks, a footprint
+of 16 Minecraft chunks. Details 7 and 8 retain 4,096 columns and cover 64 and
+256 chunks respectively, at wider sample spacing. They are not 64 or 256
+fully generated playable chunks.
+
+The official client's `RemoteWorldRetrievalQueue` calculates each successful
+request's elapsed time divided by the requested section's chunk footprint.
+That measurement includes its queue, transport and processing. The server
+benchmark reports sections per second, elapsed time, process CPU time and
+request latency separately. Neither server section throughput nor a simple
+footprint conversion is a measurement of the client's displayed chunks per
+second or its renderer's progress.
+
 ## Verification boundaries
 
 `testbed/protocol.sh` runs the fixed wire fixtures and original release codecs. The DTO test uses upstream's `createUnitTestDataSource`: it decompresses and validates every data point and generation step but deliberately does not resolve Minecraft block/biome wrappers. `testbed/test.sh` runs the real client and server for login, LOD generation, custom biome keys and dimension changes. Neither script's existence is a record of a completed run; preserve execution logs when reporting a result.

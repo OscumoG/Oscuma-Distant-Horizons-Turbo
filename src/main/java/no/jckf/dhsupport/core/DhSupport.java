@@ -29,6 +29,7 @@ import no.jckf.dhsupport.core.database.migrations.DeleteLodsBelowVersion3;
 import no.jckf.dhsupport.core.database.migrations.DeleteLodsWithoutVersion;
 import no.jckf.dhsupport.core.database.models.LodModel;
 import no.jckf.dhsupport.core.database.repositories.AsyncLodRepository;
+import no.jckf.dhsupport.core.database.repositories.TurboLodStore;
 import no.jckf.dhsupport.core.dataobject.Lod;
 import no.jckf.dhsupport.core.dataobject.SectionPosition;
 import no.jckf.dhsupport.core.handler.LodHandler;
@@ -67,6 +68,8 @@ public class DhSupport implements Configurable
 
     protected AsyncLodRepository lodRepository;
 
+    protected TurboLodStore turboLodStore;
+
     protected Configuration configuration;
 
     protected Logger logger;
@@ -93,6 +96,7 @@ public class DhSupport implements Configurable
     protected Map<String, LodModel> touchedLods = new ConcurrentHashMap<>();
 
     private final Set<String> updatingLods=ConcurrentHashMap.newKeySet();
+    private final Set<String> persistedRefreshLods=ConcurrentHashMap.newKeySet();
     protected Map<UUID, Map<UUID, Configuration>> playerConfigurations = new ConcurrentHashMap<>();
 
     protected Map<UUID, PreGenerator> preGenerators = new HashMap<>();
@@ -106,6 +110,7 @@ public class DhSupport implements Configurable
 
         this.database = new Database();
         this.lodRepository = new AsyncLodRepository(this.database);
+        this.turboLodStore = new TurboLodStore(this.database, this.lodRepository);
 
         this.pluginMessageHandler = new PluginMessageHandler(this);
 
@@ -116,7 +121,7 @@ public class DhSupport implements Configurable
     {
         this.lodRepository.setLogger(this.getLogger());
         int turboWorkers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
-        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",32),turboWorkers,128));
+        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",128),turboWorkers,128));
 
         try {
             this.database.open(
@@ -130,6 +135,7 @@ public class DhSupport implements Configurable
             this.database.addMigration(DeleteLodsBelowVersion3.class);
 
             this.database.migrate();
+            this.turboLodStore.initialize().join();
         } catch (Exception exception) {
             throw new RuntimeException("Failed to initialize database!", exception);
         }
@@ -153,6 +159,16 @@ public class DhSupport implements Configurable
         if (this.pluginMessageHandler != null) {
             this.pluginMessageHandler.onDisable();
         }
+        // No SQL task depends on region work. A bounded shutdown barrier keeps an immediate
+        // plugin restart from racing the old instance's queued writes and invalidations.
+        try {
+            this.lodRepository.closeAsync().get(10,java.util.concurrent.TimeUnit.SECONDS);
+        } catch(InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            this.getLogger().log(Level.SEVERE,"Interrupted while closing the LOD database",interrupted);
+        } catch(java.util.concurrent.ExecutionException|java.util.concurrent.TimeoutException failure) {
+            this.getLogger().log(Level.SEVERE,"LOD database shutdown did not finish; wait for a full server shutdown before replacing the plugin",failure);
+        }
     }
 
     /** Called on the global scheduler after configuration or resource reload. */
@@ -160,7 +176,7 @@ public class DhSupport implements Configurable
         if (this.turbo == null) return;
         int workers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
         TurboSectionService replacement=new TurboSectionService(this,workers,
-                Math.clamp(this.getConfig().getInt("turbo_pending",32),workers,128));
+                Math.clamp(this.getConfig().getInt("turbo_pending",128),workers,128));
         for(WorldInterface view:this.worldInterfaces.values()) {
             if(view instanceof BukkitWorldInterface bukkit && view.getConfig().getBool(TurboSectionService.ENABLED,false)) {
                 try {replacement.register(bukkit);}
@@ -219,6 +235,7 @@ public class DhSupport implements Configurable
         TurboSectionService service=this.turbo;
         if(service!=null)service.observePressure(now,cpu,delay);
     }
+    public TurboSectionService getTurboService(){return this.turbo;}
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
     public oscuma.dhturbo.SectionWorkQueue.RejectionStats getTurboRejectionStats(){return this.turbo==null?null:this.turbo.rejectionStats();}
     public oscuma.dhturbo.TurboDiskCache.Stats getTurboDiskCacheStats(){return this.turbo==null?null:this.turbo.diskStats();}
@@ -318,6 +335,8 @@ public class DhSupport implements Configurable
     {
         return this.lodRepository;
     }
+
+    public TurboLodStore getTurboLodStore() { return this.turboLodStore; }
 
     public String getPluginVersion()
     {
@@ -462,7 +481,7 @@ public class DhSupport implements Configurable
         }
         return this.getLodRepository()
             .loadLodAsync(worldId, position.getX(), position.getZ())
-            .thenComposeAsync((modelFromDb) -> {
+            .thenCompose((modelFromDb) -> {
                 // If an LOD was found in the database, return it.
                 if (modelFromDb != null) {
                     return CompletableFuture.completedFuture(modelFromDb);
@@ -577,6 +596,15 @@ public class DhSupport implements Configurable
             this.markLodTouched(worldId,x,z,"completed chunk replaced a prediction");
     }
 
+    /** Called after a persisted prediction was retired, including one from a previous process. */
+    public void onTurboPersistedPredictionInvalidated(UUID worldId,int x,int z){
+        if(this.getWorldInterface(worldId)!=null){
+            persistedRefreshLods.add(LodModel.create().setWorldId(worldId)
+                    .setX(Coordinates.blockToSection(x)).setZ(Coordinates.blockToSection(z)).toString());
+            this.markLodTouched(worldId,x,z,"completed chunk replaced a stored prediction");
+        }
+    }
+
     public boolean isCurrentTurboLod(LodModel model){
         TurboSectionService service=this.turbo;
         return !model.isTurboTransient()||(service!=null&&service.isCurrent(model));
@@ -635,6 +663,7 @@ public class DhSupport implements Configurable
             if(!this.updatingLods.add(key))continue;
             LodModel dirty=this.touchedLods.remove(key);
             if(dirty==null){this.updatingLods.remove(key);continue;}
+            boolean persistedRefresh=this.persistedRefreshLods.remove(key);
             UUID worldId=dirty.getWorldId();
             WorldInterface world=this.getWorldInterface(worldId);
             if(world==null){this.updatingLods.remove(key);continue;}
@@ -643,8 +672,8 @@ public class DhSupport implements Configurable
             TurboSectionService service=this.turbo;
             boolean turboEnabled=world.getConfig().getBool(TurboSectionService.ENABLED,false)&&service!=null;
             this.getLodRepository().lodExistsAsync(worldId,x,z).thenCompose(exists->{
-                // Turbo tiles are cached in RAM, not SQLite; a previously served section still needs a refresh.
-                if(!exists&&(!turboEnabled||!service.wasRecentlyBuilt(worldId,x,z))){
+                // A recently served prediction still needs a refresh even after its stored row is retired.
+                if(!exists&&!persistedRefresh&&(!turboEnabled||!service.wasRecentlyBuilt(worldId,x,z))){
                     return CompletableFuture.<LodModel>completedFuture(null);
                 }
                 if(this.getWorldInterface(worldId)!=world)return CompletableFuture.completedFuture(null);
@@ -662,11 +691,9 @@ public class DhSupport implements Configurable
                             this.debug("Retaining historical LOD at "+world.getName()+" "+x+" "+z+": incomplete real sources");
                             return CompletableFuture.completedFuture(null);
                         }
-                        // SQLite REPLACE is atomic. A failed rebuild or failed save leaves the old row intact.
-                        return this.getLodRepository().saveLodAsync(worldId,x,z,fresh.getData(),fresh.getBeacons(),fresh.getVersion())
-                            .thenCompose(saved->saved==null
-                                ?CompletableFuture.failedFuture(new java.util.concurrent.RejectedExecutionException("Historical LOD save failed"))
-                                :CompletableFuture.completedFuture(fresh));
+                        // The service has already committed the fully real row with its source lease.
+                        // A second unguarded write here could resurrect a result invalidated after that commit.
+                        return CompletableFuture.completedFuture(fresh);
                     });
                 }
                 // Preserve the original DHS behavior outside Turbo worlds.
@@ -682,12 +709,13 @@ public class DhSupport implements Configurable
                     Throwable cause=ProtectedChunkException.unwrap(error);
                     // The existing row remains intact. A later chunk event or request may
                     // revalidate the section; do not repeatedly schedule a protected refresh.
-                    if(cause instanceof ProtectedChunkException)return;
+                    if(cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.OutsideWorldBorder)return;
                     // Queue saturation or a new block change is temporary; retry at the next normal refresh.
                     if(cause instanceof java.util.concurrent.RejectedExecutionException
                             ||cause instanceof java.util.concurrent.CancellationException){
                         if(turboEnabled&&this.turbo==service&&this.getWorldInterface(worldId)==world){
                             this.touchedLods.putIfAbsent(key,dirty);
+                            if(persistedRefresh)this.persistedRefreshLods.add(key);
                         }
                         this.debug("LOD refresh deferred: "+cause.getClass().getSimpleName());
                     }else{

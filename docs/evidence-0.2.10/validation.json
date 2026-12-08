@@ -1,0 +1,59 @@
+{
+  "artifact_sha256": "aae17f621018ba021c3804de88da23e8d7b878c4ae7a05cee34a02b66283a79d",
+  "artifact_size_bytes": 841273,
+  "suite_count": 17,
+  "suites": [
+    "oscuma.dhturbo.AsyncBatchTest",
+    "oscuma.dhturbo.CachedBiomeLookupTest",
+    "oscuma.dhturbo.DhProtocolInteropTest",
+    "oscuma.dhturbo.HybridEncodingEquivalenceTest",
+    "oscuma.dhturbo.HybridLodBuilderTest",
+    "oscuma.dhturbo.LegacyLodBoundsTest",
+    "oscuma.dhturbo.RemoteWorldBorderTest",
+    "oscuma.dhturbo.SectionWorkQueueTest",
+    "oscuma.dhturbo.TurboChunkPolicyTest",
+    "oscuma.dhturbo.TurboCoarseSourcePolicyTest",
+    "oscuma.dhturbo.TurboDiskCacheTest",
+    "oscuma.dhturbo.TurboFingerprintBudgetTest",
+    "oscuma.dhturbo.TurboLoadGateTest",
+    "oscuma.dhturbo.TurboPipelineTest",
+    "oscuma.dhturbo.TurboPrefetchPlannerTest",
+    "oscuma.dhturbo.TurboSqlitePersistenceTest",
+    "oscuma.dhturbo.TurboWorldBorderTest"
+  ],
+  "sqlite_assertions": 611,
+  "fingerprint_assertions": 57,
+  "coarse_source_cases": 1600,
+  "official_codec": "DH3.4.0/protocol17 exact pinned client artifact",
+  "upgrade_v029": {
+    "source_artifact_sha256": "73de585476e12e904785ceb4fa366c2ea84d6eba1a22e0762ed154b354710969",
+    "selected_row_fingerprint_before": "7ecabd294e8fbf353e7dbb44c94ff3b45436ef043d7cf8798ddbf452dbbf4a95",
+    "prediction_rows_unchanged": 129,
+    "all_row_columns_byte_identical": true,
+    "result": {
+      "phase": "upgrade",
+      "templates": 0,
+      "original_raw_nbt_bytes": 0,
+      "repository_before": 0,
+      "repository_after": 0,
+      "sampled_heap_peak_bytes": 778043392,
+      "maximum_heap_bytes": 2147483648,
+      "compute_ms": 2495.68,
+      "expected_old_budget_failure": false,
+      "writes": 0,
+      "hits": 1,
+      "synthetic_playable_chunks": 0
+    }
+  },
+  "generation_output_changes": false,
+  "measurement_scope": "Correctness, bounded structure-cache use and durable reuse; no performance benchmark or graphical client",
+  "maximum_fingerprint_seconds": 120,
+  "large_restart_identical_fingerprint_bytes_timestamp_beacons": true,
+  "large_restart_zero_sampling": true,
+  "candidate1_to_final_changed_classes": [
+    "oscuma/dhturbo/TurboCacheFingerprint$Hash$1.class",
+    "oscuma/dhturbo/TurboCacheFingerprint$Hash.class",
+    "oscuma/dhturbo/TurboCacheFingerprint$Snapshot.class",
+    "oscuma/dhturbo/TurboCacheFingerprint.class"
+  ]
+}
