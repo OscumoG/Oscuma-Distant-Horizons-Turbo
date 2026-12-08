@@ -45,7 +45,8 @@ public class LodModel extends Model
 
     // Transient transport metadata; the legacy SQL table remains detail-6 only.
     protected int detailLevel = 6;
-    // Worker-owned output, including disk hints. Never serialized in legacy SQLite.
+    // Transport ownership for invalidation/push checks. Durable provenance is stored separately
+    // in turbo_lods; fully real leaf bytes can also be committed to the legacy lods table.
     private boolean turboTransient;
     public LodModel setTurboTransient(boolean value){this.turboTransient=value;return this;}
     public boolean isTurboTransient(){return this.turboTransient;}

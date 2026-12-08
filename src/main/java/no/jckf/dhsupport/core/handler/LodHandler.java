@@ -60,7 +60,7 @@ public class LodHandler
 
     static boolean expectedFailure(Throwable error) {
         Throwable cause=ProtectedChunkException.unwrap(error);
-        return cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired
+        return cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired||cause instanceof TurboSectionService.OutsideWorldBorder
             ||cause instanceof java.util.concurrent.RejectedExecutionException||cause instanceof java.util.concurrent.CancellationException;
     }
 
@@ -231,7 +231,7 @@ public class LodHandler
                     ExceptionMessage exceptionMessage = new ExceptionMessage();
                     exceptionMessage.isResponseTo(requestMessage);
                     exceptionMessage.setTypeId(type);
-                    exceptionMessage.setMessage(cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired
+                    exceptionMessage.setMessage(cause instanceof ProtectedChunkException||cause instanceof TurboSectionService.SplitRequired||cause instanceof TurboSectionService.OutsideWorldBorder
                         ?cause.getMessage():type==ExceptionMessage.TYPE_RATE_LIMITED?"Turbo temporarily busy; retry later":"Internal error");
                     this.pluginMessageHandler.sendPluginMessage(requestMessage.getSender(), exceptionMessage);
 

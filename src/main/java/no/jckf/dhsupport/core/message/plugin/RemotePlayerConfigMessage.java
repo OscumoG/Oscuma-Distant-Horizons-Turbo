@@ -18,6 +18,7 @@
 
 package no.jckf.dhsupport.core.message.plugin;
 
+import no.jckf.dhsupport.core.Coordinates;
 import no.jckf.dhsupport.core.bytestream.Decoder;
 import no.jckf.dhsupport.core.bytestream.Encoder;
 import no.jckf.dhsupport.core.configuration.Configuration;
@@ -249,9 +250,11 @@ public class RemotePlayerConfigMessage extends PluginMessage
         Integer borderCenterZ = config.getInt(DhsConfig.BORDER_CENTER_Z);
         Integer borderRadius = config.getInt(DhsConfig.BORDER_RADIUS);
 
-        this.borderCenterX = borderCenterX == null ? 0 : borderCenterX;
-        this.borderCenterZ = borderCenterZ == null ? 0 : borderCenterZ;
-        this.borderRadius = borderRadius == null ? 0 : borderRadius;
+        // DH's wire border uses chunks; the server configuration uses blocks.
+        this.borderCenterX = borderCenterX == null ? 0 : Coordinates.blockToChunk(borderCenterX);
+        this.borderCenterZ = borderCenterZ == null ? 0 : Coordinates.blockToChunk(borderCenterZ);
+        this.borderRadius = borderCenterX == null || borderCenterZ == null || borderRadius == null
+            ? 0 : Math.ceilDiv(Math.max(0, borderRadius), 16);
 
         this.clientLodRequestConcurrencyLimit = config.getInt(DhsConfig.CLIENT_LOD_REQUEST_CONCURRENCY_LIMIT);
 

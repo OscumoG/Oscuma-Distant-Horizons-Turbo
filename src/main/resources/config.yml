@@ -255,7 +255,7 @@ scheduler_threads: 4
 # Don't touch :)
 # Experimental, opt-in. No generated Minecraft chunks on Turbo requests.
 # Set worlds.<world_name>.turbo_enabled: true to enable individual worlds.
-# Existing SQLite rows are served normally; synthetic output uses bounded, separate caches.
+# Existing SQLite rows are served normally; new Turbo output is persisted in that same database.
 # Use /dhs reload after changing Turbo settings. Unsupported worlds reject requests; no generation fallback.
 turbo_enabled: false
 # Direct detail 7/8 only for prediction-only sections; otherwise DH splits into children.
@@ -264,13 +264,14 @@ turbo_coarse_lods: true
 turbo_workers: 16
 turbo_initial_workers: 4
 turbo_pending: 32
-# Optional persistent synthetic cache, kept separate from data.sqlite. Fully absent sections only.
-# Generator/resources/settings are fingerprinted on workers; an unverifiable identity uses memory only.
-# Bounds are shared across worlds. Reads always recheck that all sixteen chunks remain absent.
-turbo_disk_cache: false
-turbo_disk_cache_entries: 4096
-turbo_disk_cache_mib: 128
-turbo_disk_cache_hours: 24
+# Concurrent snapshot reads per admitted section (1-16). Four overlaps waits without an unbounded burst.
+# Existing chunks only; snapshots are still captured on their owning region.
+turbo_snapshot_concurrency: 4
+# Keep generated predictions/mixed/coarse LODs in data.sqlite, with no expiration on restart.
+# Fully real leaf LODs always use the original lods table. Predictions use turbo_lods in the same file,
+# with generator/settings identity and source provenance so real terrain always takes precedence.
+# This replaces the old optional .tdc cache; no data.sqlite deletion or reset is needed.
+turbo_persist_lods: true
 # Pressure guard: worst measured five-second MSPT from the global region and a bounded
 # round-robin sample of player regions, plus CPU and scheduler delay. CPU limit 0 disables CPU throttling.
 turbo_load_guard: true

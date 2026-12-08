@@ -42,7 +42,18 @@ public class Database
     public Connection getConnection() throws SQLException
     {
         if (this.connection == null || this.connection.isClosed()) {
-            this.connection = DriverManager.getConnection("jdbc:sqlite:" + this.path);
+            Connection opened = DriverManager.getConnection("jdbc:sqlite:" + this.path);
+            try (Statement statement = opened.createStatement()) {
+                statement.execute("PRAGMA busy_timeout = 5000");
+                // Sequential persistence writes append to WAL instead of rewriting the rollback journal.
+                // FULL preserves SQLite's durable-commit guarantee for completed LOD writes.
+                statement.execute("PRAGMA journal_mode = WAL");
+                statement.execute("PRAGMA synchronous = FULL");
+                this.connection = opened;
+            } catch (SQLException failure) {
+                opened.close();
+                throw failure;
+            }
         }
 
         return this.connection;

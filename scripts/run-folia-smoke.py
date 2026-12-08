@@ -25,7 +25,7 @@ p.add_argument("--extra-dimension", action="append", default=[], metavar="NAMESP
                help="Include a named datapack dimension in the benchmark")
 p.add_argument("--pressure",action="store_true")
 p.add_argument("--legacy",action="store_true",help="Verify mixed historical-row retention and atomic complete replacement")
-p.add_argument("--cache",action="store_true",help="Verify restart reuse and same-pack content invalidation")
+p.add_argument("--cache",action="store_true",help="Verify SQLite restart reuse and same-pack content invalidation")
 p.add_argument("--benchmark", choices=["legacy", "turbo"],
                help="Measure cold LOD requests through the selected production code path in a fresh world")
 p.add_argument("--concurrency", type=int, choices=range(1, 9), default=4)
@@ -35,6 +35,8 @@ p.add_argument("--datapack", type=pathlib.Path, action="append", default=[],
 p.add_argument("--worldgen-plugin", type=pathlib.Path, action="append", default=[],
                help="Copy a locally supplied world-generation plugin into the disposable server")
 p.add_argument("--server-cache",type=pathlib.Path,help="Reuse checksum-verified Paperclip vanilla downloads")
+p.add_argument("--server-runtime",type=pathlib.Path,
+               help="Copy only libraries and versions from an existing test runtime for offline execution")
 p.add_argument("--port",type=int,default=25581)
 a = p.parse_args()
 if a.benchmark and (a.pressure or a.legacy or a.cache or a.structures or a.vegetation != "approximate"):
@@ -55,6 +57,8 @@ for inputs, suffix in ((a.datapack, ".zip"), (a.worldgen_plugin, ".jar")):
         p.error("Use unique, existing " + suffix + " files with no commas or newlines in their names")
 if any(file.name in ("OscumaTurbo.jar", "OscumaTurboSmoke.jar") for file in a.worldgen_plugin):
     p.error("A world-generation plugin would overwrite a test JAR")
+if a.server_runtime and any(not (a.server_runtime / name).is_dir() for name in ("libraries", "versions")):
+    p.error("--server-runtime must contain libraries and versions directories")
 
 
 def set_root_setting(config, key, value):
@@ -78,6 +82,9 @@ if work.exists():
 work.mkdir(parents=True)
 if a.server_cache:
     shutil.copytree(a.server_cache.resolve(),work / "cache")
+if a.server_runtime:
+    for name in ("libraries", "versions"):
+        shutil.copytree(a.server_runtime.resolve() / name, work / name)
 plugins = work / "plugins"
 (plugins / "DHSupport").mkdir(parents=True)
 shutil.copy2(a.plugin.resolve(), plugins / "OscumaTurbo.jar")
@@ -92,7 +99,7 @@ if a.pressure:
     config = set_root_setting(config, "turbo_cpu_limit_percent", "0")
 config = set_root_setting(config, "turbo_vegetation", a.vegetation)
 config = set_root_setting(config, "turbo_structures", str(a.structures).lower())
-config = set_root_setting(config, "turbo_disk_cache", str(a.cache).lower())
+config = set_root_setting(config, "turbo_persist_lods", "true")
 config = set_root_setting(config, "generate_new_chunks", str(a.benchmark == "legacy").lower())
 config = set_root_setting(config, "check_for_updates", "false")
 config = set_root_setting(config, "database_path", '"{datadir}/data.sqlite"')

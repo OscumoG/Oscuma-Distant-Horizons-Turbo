@@ -18,12 +18,12 @@ public final class TurboCacheSmoke {
 
     public static void run(JavaPlugin owner,DhSupport dh,World world,String phase) throws Exception {
         require(Boolean.getBoolean("oscuma.turbo.smoke")&&java.util.Set.of("write","read","pack-write","pack-change").contains(phase),"Missing cache smoke phase");
-        require(dh.getWorldInterface(world.getUID()).getConfig().getBool("turbo_disk_cache",false),"Disk cache test is disabled");
+        require(dh.getWorldInterface(world.getUID()).getConfig().getBool("turbo_persist_lods",true),"SQLite persistence test is disabled");
         absent(world);
         var model=dh.getLod(world.getUID(),position()).get(120,TimeUnit.SECONDS);
         String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(model.getData()));
         var proof=world.getWorldFolder().toPath().getParent().resolve("cache-probe.expected");
-        var stats=dh.getTurboDiskCacheStats();
+        var stats=dh.getTurboLodStore().stats();
         if(phase.startsWith("pack-")){
             // Confirm the resource is loaded, not merely present on disk. Its identity and pack ID stay fixed
             // between runs; only its content changes. An empty-prefix listing would miss this regression.
@@ -38,9 +38,9 @@ public final class TurboCacheSmoke {
             require(stats.hits()==0&&stats.writes()==1,"Changed datapack content reused cache identity: "+stats);
             owner.getLogger().info("SMOKE_CACHE_DATAPACK phase="+phase+" pack="+resource.sourcePackId()+" miss=true");
         }else if("write".equals(phase)){
-            require(stats.writes()>0&&stats.entries()>0,"Initial synthetic section was not persisted: "+stats);
+            require(stats.writes()==1,"Initial synthetic section was not committed to SQLite: "+stats);
             Files.writeString(proof,hash);
-            owner.getLogger().info("SMOKE_CACHE_WRITE persisted=true entries="+stats.entries()+" bytes="+stats.bytes());
+            owner.getLogger().info("SMOKE_CACHE_WRITE persisted=true sqlite_writes="+stats.writes()+" payload_bytes="+model.getData().length);
         }else{
             require(Files.readString(proof).equals(hash),"Restart changed the persisted LOD bytes");
             require(stats.hits()==1&&stats.writes()==0,"Restart regenerated instead of using persisted data: "+stats);
@@ -48,7 +48,9 @@ public final class TurboCacheSmoke {
             require(vegetation.replayTiles()+vegetation.approximateTiles()+vegetation.fallbackTiles()==0,"Restart unexpectedly sampled terrain");
             dh.touchLod(world.getUID(),X*64,Z*64,"persistent cache invalidation probe");
             dh.getLod(world.getUID(),position()).get(120,TimeUnit.SECONDS);
-            require(dh.getTurboDiskCacheStats().writes()==1,"Invalidated disk section was reused");
+            var invalidated=dh.getTurboLodStore().stats();
+            require(invalidated.hits()==stats.hits()&&invalidated.writes()==stats.writes()+1,
+                "Invalidated SQLite section was reused: "+invalidated);
 
             var reload=new CompletableFuture<Void>();
             owner.getServer().getGlobalRegionScheduler().execute(owner,()->{
@@ -59,12 +61,15 @@ public final class TurboCacheSmoke {
             });
             reload.get(10,TimeUnit.SECONDS);
             dh.getLod(world.getUID(),position()).get(120,TimeUnit.SECONDS);
-            var changed=dh.getTurboDiskCacheStats();
-            require(changed.hits()==0&&changed.writes()==1,"Changed generation settings reused old identity: "+changed);
-            owner.getLogger().info("SMOKE_CACHE_RESTART disk_hit=true identical_bytes=true no_resampling=true invalidation=true settings_identity=true");
+            // The shared SQLite store and its counters survive service reloads.
+            var changed=dh.getTurboLodStore().stats();
+            require(changed.hits()==invalidated.hits()&&changed.writes()==invalidated.writes()+1,
+                "Changed generation settings reused old identity: "+changed);
+            owner.getLogger().info("SMOKE_CACHE_RESTART sqlite_hit=true identical_bytes=true no_resampling=true invalidation=true settings_identity=true");
         }
         absent(world);
-        require(!dh.getLodRepository().lodExistsAsync(world.getUID(),X,Z).get(10,TimeUnit.SECONDS),"Synthetic cache entered legacy SQLite");
+        require(dh.getTurboLodStore().stats().failures()==0,"SQLite persistence reported a failure");
+        require(!dh.getLodRepository().lodExistsAsync(world.getUID(),X,Z).get(10,TimeUnit.SECONDS),"Synthetic prediction entered authoritative lods");
     }
     private static void absent(World world)throws Exception{
         for(int x=0;x<4;x++)for(int z=0;z<4;z++)require(world.getChunkGenerationStateAsync(X*4+x,Z*4+z).get(10,TimeUnit.SECONDS)

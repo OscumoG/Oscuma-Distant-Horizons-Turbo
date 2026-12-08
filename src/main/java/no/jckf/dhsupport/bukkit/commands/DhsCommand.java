@@ -145,6 +145,12 @@ public class DhsCommand implements CommandExecutor
                 +ChatColor.BLUE+"; backoff hits: "+ChatColor.GREEN+rejected.backoffHits()
                 +ChatColor.BLUE+"; cached refusals: "+ChatColor.GREEN+rejected.cachedRejections()+ChatColor.BLUE+".");
 
+        var stored=this.plugin.getDhSupport().getTurboLodStore().stats();
+        sender.sendMessage(ChatColor.DARK_PURPLE+"Turbo SQLite: "+ChatColor.YELLOW+stored.hits()
+                +ChatColor.DARK_PURPLE+" lecturas reutilizadas; "+ChatColor.YELLOW+stored.writes()
+                +ChatColor.DARK_PURPLE+" guardados; "+ChatColor.YELLOW+stored.failures()
+                +ChatColor.DARK_PURPLE+" errores (desde el arranque).");
+
         return true;
     }
 

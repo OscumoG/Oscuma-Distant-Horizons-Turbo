@@ -147,13 +147,17 @@ public class PlayerConfigHandler
                         dhsValue = dhsConfig.get(DhsConfig.FULL_DATA_REQUEST_CONCURRENCY_LIMIT);
                     }
 
-                    // TODO: This is ugly. Move to comparator closures like in DH.
-                    if (key.equals(DhsConfig.BORDER_CENTER_X)) {
-                        keepValue = world.getWorldBorderX();
-                    } else if (key.equals(DhsConfig.BORDER_CENTER_Z)) {
-                        keepValue = world.getWorldBorderZ();
-                    } else if(key.equals(DhsConfig.BORDER_RADIUS)) {
-                        keepValue = world.getWorldBorderRadius();
+                    // The border is a server property, not a negotiated client limit.
+                    if (key.equals(DhsConfig.BORDER_CENTER_X) || key.equals(DhsConfig.BORDER_CENTER_Z)
+                            || key.equals(DhsConfig.BORDER_RADIUS)) {
+                        keepValue = switch (key) {
+                            case "border_center_x" -> world.getWorldBorderX();
+                            case "border_center_z" -> world.getWorldBorderZ();
+                            default -> world.getWorldBorderRadius();
+                        };
+                        if (keepValue == null) clientConfig.unset(key);
+                        else clientConfig.set(key, keepValue);
+                        continue;
                     }
 
                     if (keepValue == null) {

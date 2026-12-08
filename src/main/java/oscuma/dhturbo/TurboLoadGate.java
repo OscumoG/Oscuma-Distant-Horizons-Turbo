@@ -1,17 +1,19 @@
 package oscuma.dhturbo;
 
+import java.util.concurrent.CancellationException;
+
 /** Admission control for new work only. Time is monotonic; callers never block a region tick.
  * CPU pressure and measured tick duration reduce concurrency; overload pauses new work.
  * Cache hits bypass admission and already admitted work is allowed to finish.
  */
-public final class TurboLoadGate {
+public final class TurboLoadGate implements AutoCloseable {
     public static final long STALE_NANOS=3_000_000_000L;
     public record Status(int limit,int active,double cpuPercent,double delayMs,double mspt,int sampledPlayers,boolean enabled){}
     private final int maximum,cpuLimit;
     private final double msptLimit,msptPause;
     private final boolean enabled;
     private int limit,active,healthy,pressureSamples;
-    private boolean reducing;
+    private boolean reducing,closed;
     private static final int SAMPLES_TO_CHANGE=3;
     private long lastSample;
     private double cpu=-1,delay,mspt=-1;
@@ -36,7 +38,7 @@ public final class TurboLoadGate {
         observe(now,cpuPercent,delayMs,-1,0);
     }
     public synchronized void observe(long now,double cpuPercent,double delayMs,double measuredMspt,int playerSamples){
-        if(now<lastSample)return;
+        if(closed||now<lastSample)return;
         lastSample=now;
         cpu=Double.isFinite(cpuPercent)&&cpuPercent>=0&&cpuPercent<=100?cpuPercent:-1;
         delay=Double.isFinite(delayMs)&&delayMs>=0?delayMs:0;
@@ -64,17 +66,44 @@ public final class TurboLoadGate {
         // When CPU or MSPT measurements are unavailable, keep the existing fallback guards.
         boolean cool=delay<=80&&(cpuLimit==0||cpu<0||cpu<=Math.max(0,cpuLimit-10))
                 &&(mspt<0||mspt<=Math.max(0,msptLimit-5));
-        if(limit<maximum&&cool){if(++healthy>=SAMPLES_TO_CHANGE){limit++;healthy=0;}}
+        if(limit<maximum&&cool){
+            if(++healthy>=SAMPLES_TO_CHANGE){limit++;healthy=0;notifyAll();}
+        }
         else healthy=0;
     }
     public synchronized boolean tryAcquire(long now){
+        if(closed)return false;
         if(enabled&&now-lastSample>STALE_NANOS){limit=0;healthy=0;pressureSamples=0;reducing=false;return false;}
         if(active>=limit)return false;
         active++;return true;
     }
+
+    /**
+     * Wait for admission after the bounded work queue has accepted a request, instead of
+     * rejecting that request just because all currently allowed workers are occupied.
+     * Only call from a generation worker, without holding a region, queue or database lock.
+     * The monitor owns recovery from overload/stale samples; no timeout permits generation.
+     */
+    public synchronized void acquireInterruptibly() throws InterruptedException {
+        for(;;){
+            if(Thread.interrupted())throw new InterruptedException("Turbo admission interrupted");
+            if(closed)throw new CancellationException("Turbo admission closed");
+            if(tryAcquire(System.nanoTime()))return;
+            wait();
+        }
+    }
+
     public synchronized void release(){
         if(active<=0)throw new IllegalStateException("Unbalanced Turbo admission");
         active--;
+        notifyAll();
     }
     public synchronized Status status(){return new Status(limit,active,cpu,delay,mspt,sampledPlayers,enabled);}
+
+    /** Cancel waiting requests; already admitted work retains its balanced release. */
+    @Override public synchronized void close(){
+        if(closed)return;
+        closed=true;limit=0;
+        notifyAll();
+    }
 }

@@ -31,7 +31,7 @@ public class LodRepository
 {
     protected static final String SQL_SAVE_LOD = "REPLACE INTO lods (worldId, x, z, data, beacons, timestamp, version) VALUES (?, ?, ?, ?, ?, ?, ?)";
 
-    protected static final String SQL_LOAD_LOD = "SELECT data, beacons, timestamp FROM lods WHERE worldId = ? AND x = ? AND z = ? LIMIT 1";
+    protected static final String SQL_LOAD_LOD = "SELECT data, beacons, timestamp, version FROM lods WHERE worldId = ? AND x = ? AND z = ? LIMIT 1";
 
     protected static final String SQL_LOD_EXISTS = "SELECT EXISTS( SELECT 1 FROM lods WHERE worldId = ? AND x = ? AND z = ? )";
 
@@ -116,7 +116,8 @@ public class LodRepository
                     .setZ(sectionZ)
                     .setData(data)
                     .setBeacons(result.getBytes("beacons"))
-                    .setTimestamp(result.getInt("timestamp"));
+                    .setTimestamp(result.getInt("timestamp"))
+                    .setVersion(result.getInt("version"));
             }
         } catch (SQLException exception) {
             this.getLogger().warning("Could not load LOD: " + exception);

@@ -23,13 +23,24 @@ import no.jckf.dhsupport.core.database.models.LodModel;
 
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.Objects;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 public class AsyncLodRepository extends LodRepository
 {
-    protected Executor executor = Executors.newSingleThreadExecutor();
+    // All users of this Database, including Turbo persistence, share this single queue.
+    // Never submit JDBC work to the region/global schedulers.
+    protected final ExecutorService executor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "OscumaDH-SQLite");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final Object submissionLock = new Object();
+    private boolean closing;
+    private CompletableFuture<Void> closeFuture;
 
     public AsyncLodRepository(Database database)
     {
@@ -38,17 +49,51 @@ public class AsyncLodRepository extends LodRepository
 
     protected <T> CompletableFuture<T> queueTask(Supplier<T> task)
     {
-        CompletableFuture<T> future = new CompletableFuture<>();
+        return this.submitDatabaseTask(task);
+    }
 
-        this.executor.execute(() -> {
+    /** Serializes JDBC operations with the legacy repository; callbacks must never wait on this queue. */
+    public <T> CompletableFuture<T> submitDatabaseTask(Supplier<T> task)
+    {
+        Objects.requireNonNull(task);
+        CompletableFuture<T> future = new CompletableFuture<>();
+        synchronized (this.submissionLock) {
+            if (this.closing) {
+                return CompletableFuture.failedFuture(new RejectedExecutionException("DHS database is closing"));
+            }
             try {
-                future.complete(task.get());
-            } catch (Exception exception) {
+                this.executor.execute(() -> {
+                    try {
+                        future.complete(task.get());
+                    } catch (Throwable exception) {
+                        future.completeExceptionally(exception);
+                    }
+                });
+            } catch (RejectedExecutionException exception) {
                 future.completeExceptionally(exception);
             }
-        });
-
+        }
         return future;
+    }
+
+    /** Reject new work, drain already accepted reads/writes, then close SQLite on its own worker. */
+    public CompletableFuture<Void> closeAsync()
+    {
+        synchronized (this.submissionLock) {
+            if (this.closeFuture != null) return this.closeFuture.copy();
+            this.closing = true;
+            this.closeFuture = new CompletableFuture<>();
+            this.executor.execute(() -> {
+                try {
+                    this.database.close();
+                    this.closeFuture.complete(null);
+                } catch (Throwable exception) {
+                    this.closeFuture.completeExceptionally(exception);
+                }
+            });
+            this.executor.shutdown();
+            return this.closeFuture.copy();
+        }
     }
 
     public CompletableFuture<LodModel> saveLodAsync(UUID worldId, int sectionX, int sectionZ, byte[] data, byte[] beacons, int version)

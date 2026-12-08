@@ -127,7 +127,7 @@ public final class TurboDimensionSmoke {
                 ? !air(run.mapping().block())||run.sky()==15 : run.sky()==0),"LOD skylight disagrees with the dimension's declared lighting");
         state(world,position,ChunkGenerationState.NOT_GENERATED);
         regionAbsent(world,position);
-        require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),position.x(),position.z())),"Dimension synthetic data persisted to SQLite");
+        require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),position.x(),position.z())),"Dimension prediction entered authoritative lods");
         return new Sample(position,model,decoded);
     }
 
@@ -148,7 +148,7 @@ public final class TurboDimensionSmoke {
         for(int x=0;x<scale;x++)for(int z=0;z<scale;z++){
             var leaf=new Position(section.x()*scale+x,section.z()*scale+z);
             state(world,leaf,ChunkGenerationState.NOT_GENERATED);regionAbsent(world,leaf);
-            require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),leaf.x(),leaf.z())),"Coarse dimension wrote SQLite");
+            require(!await(dh.getLodRepository().lodExistsAsync(world.getUID(),leaf.x(),leaf.z())),"Coarse dimension prediction entered authoritative lods");
         }
         return decoded;
     }
