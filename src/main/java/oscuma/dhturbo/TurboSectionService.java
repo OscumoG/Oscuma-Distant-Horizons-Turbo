@@ -39,9 +39,10 @@ public final class TurboSectionService implements AutoCloseable {
     private record Key(UUID world,int detail,int x,int z) {}
     private record Context(World world, UUID worldId, NoiseBasedChunkGenerator generator,net.minecraft.core.RegistryAccess registry,long seed,int minY,int maxY,boolean flatBedrock, DimensionType dimension, ResourceKey<Level> dimensionKey, TurboVegetation.Mode vegetation,StructureTemplateManager templates,org.spigotmc.SpigotWorldConfig placementConfig,
                            Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine,
-                           TurboCacheFingerprint.Snapshot fingerprint,java.util.concurrent.atomic.AtomicBoolean cacheFailed) {}
+                           TurboCacheFingerprint.Snapshot fingerprint,java.util.concurrent.atomic.AtomicBoolean cacheFailed,
+                           java.util.concurrent.atomic.AtomicReference<String> persistenceState) {}
     private record Snapshot(int x,int z,ChunkSnapshot chunk) {}
-    private record CacheIdentity(String current,String compatibleV028,String compatibleV028Alternate){}
+    private record CacheIdentity(String current,String compatibleV028,String compatibleV028Alternate,String compatibleV029){}
     private final DhSupport dh;
     private final Map<UUID,Context> worlds=new ConcurrentHashMap<>();
     private final SectionWorkQueue<Key,LodModel> queue;
@@ -79,7 +80,9 @@ public final class TurboSectionService implements AutoCloseable {
         var vegetation=TurboVegetation.Mode.parse(view.getConfig().getString("turbo_vegetation","approximate"));
         boolean structures=view.getConfig().getBool("turbo_structures",false)&&level.getServer().getWorldGenSettings().options().generateStructures();
         TurboCacheFingerprint.Snapshot fingerprint=null;
-        if(view.getConfig().getBool("turbo_persist_lods",true)){
+        boolean persistEnabled=view.getConfig().getBool("turbo_persist_lods",true);
+        var persistenceState=new java.util.concurrent.atomic.AtomicReference<>(persistEnabled?"pendiente de verificar recursos":"desactivada en la configuración");
+        if(persistEnabled){
             var options=new TreeMap<String,String>();
             options.put("vegetation",vegetation.name());options.put("structures",Boolean.toString(structures));
             options.put("lod-model-version",Integer.toString(LodModel.VERSION));
@@ -89,11 +92,15 @@ public final class TurboSectionService implements AutoCloseable {
                 options.put("config."+option,view.getConfig().getString(option,"<default>"));
             materialMap.forEach((key,value)->options.put("material."+key,value));
             try{fingerprint=TurboCacheFingerprint.capture(level,options);}
-            catch(IOException|RuntimeException|LinkageError failure){dh.warning("Turbo persistent cache unavailable for "+world.getName()+": "+failure.getClass().getSimpleName());}
+            catch(IOException|RuntimeException|LinkageError failure){
+                String reason=failure.getMessage()==null?failure.getClass().getSimpleName():failure.getMessage();
+                persistenceState.set("no disponible: "+reason);
+                dh.warning("Turbo persistent cache unavailable for "+world.getName()+": "+reason);
+            }
         }
         worlds.put(id,new Context(world,id,generator,level.registryAccess(),level.getSeed(),world.getMinHeight(),world.getMaxHeight(),level.paperConfig().environment.generateFlatBedrock,level.dimensionType(),level.dimension(),vegetation,
                 structures?level.getStructureTemplateManager():null,level.getChunkSource().getGeneratorState().config,
-                Map.copyOf(materialMap),new java.util.concurrent.atomic.AtomicReference<>(),fingerprint,new java.util.concurrent.atomic.AtomicBoolean()));
+                Map.copyOf(materialMap),new java.util.concurrent.atomic.AtomicReference<>(),fingerprint,new java.util.concurrent.atomic.AtomicBoolean(),persistenceState));
     }
     public void unregister(UUID id){
         Context previous=worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));
@@ -170,6 +177,12 @@ public final class TurboSectionService implements AutoCloseable {
     public boolean isAvailable(UUID id){return !closed&&worlds.containsKey(id);}
     public SectionWorkQueue.Stats queueStats(){return queue.stats();}
     public TurboMetrics.Stats metrics(){return metrics.stats();}
+    /** Read-only, nonblocking status: never start or wait for fingerprint computation on a command thread. */
+    public Map<String,String> predictionPersistence(){
+        var status=new TreeMap<String,String>();
+        worlds.values().forEach(context->status.put(context.world().getName(),context.persistenceState().get()));
+        return Collections.unmodifiableMap(status);
+    }
     public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
     public void observePressure(long now,double cpu,double delay,double mspt,int sampledPlayers){loadGate.observe(now,cpu,delay,mspt,sampledPlayers);}
     public TurboLoadGate.Status loadStatus(){return loadGate.status();}
@@ -226,7 +239,7 @@ public final class TurboSectionService implements AutoCloseable {
                 queue.recordSources(key,realMask);persistent.recordSources(ticket,realMask);
                 return queue.compute(key,()->identity(context)).thenCompose(identity->{
                     CompletableFuture<TurboLodStore.Entry> stored=identity==null?CompletableFuture.completedFuture(null):
-                        io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate()));
+                        io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate(),identity.compatibleV029()));
                     return stored.thenCompose(cached->{
                         if(cached!=null)return checkSourceMask(context,key,realMask).thenApply(ignored->{
                             current(context,key,ticket);metrics.sqliteHit();
@@ -293,8 +306,13 @@ public final class TurboSectionService implements AutoCloseable {
 
     private CacheIdentity identity(Context context){
         if(context.fingerprint()==null||context.cacheFailed().get())return null;
-        try{return new CacheIdentity(context.fingerprint().compute(),context.fingerprint().compatibleV028(),context.fingerprint().compatibleV028Alternate());}
+        try{
+            var identity=new CacheIdentity(context.fingerprint().compute(),context.fingerprint().compatibleV028(),context.fingerprint().compatibleV028Alternate(),context.fingerprint().compatibleV029());
+            context.persistenceState().set("activa");
+            return identity;
+        }
         catch(IOException failure){
+            context.persistenceState().set("no disponible: "+failure.getMessage());
             if(context.cacheFailed().compareAndSet(false,true))
                 dh.warning("Turbo SQLite predictions unavailable for "+context.world().getName()+": "+failure.getMessage()+"; real terrain is still saved");
             return null;
@@ -328,7 +346,7 @@ public final class TurboSectionService implements AutoCloseable {
             queue.recordSources(key,0);persistent.recordSources(ticket,0);
             return checkCoarseSources(key,context,minX,minZ,width);
         }).thenCompose(ignored->queue.compute(key,()->identity(context))).thenCompose(identity->{
-            CompletableFuture<TurboLodStore.Entry> stored=identity==null?CompletableFuture.completedFuture(null):io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate()));
+            CompletableFuture<TurboLodStore.Entry> stored=identity==null?CompletableFuture.completedFuture(null):io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate(),identity.compatibleV029()));
             return stored.thenCompose(cached->{
                 if(cached!=null)return checkCoarseSources(key,context,minX,minZ,width).thenApply(ignored->{
                     current(context,key,ticket);metrics.sqliteHit();return cached.model().setTurboTransient(true);
@@ -358,9 +376,19 @@ public final class TurboSectionService implements AutoCloseable {
                 if(exists)throw new SplitRequired("Coarse section contains stored LOD data");
                 return io(SOURCES,()->AsyncBatch.map(chunks*chunks,16,i->chunkState(context.world(),chunkX+i/chunks,chunkZ+i%chunks)));
             }).thenAccept(states->{
-                for(var state:states){TurboChunkPolicy.requireSupported(state);if(!TurboChunkPolicy.canPredict(state))throw new SplitRequired("Coarse section contains completed or outdated terrain");}
+                requirePredictableCoarseSources(states);
                 if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
             });
+    }
+
+    /** Split coarse requests so protected leaves cannot prevent their healthy siblings from loading. */
+    static void requirePredictableCoarseSources(Iterable<ChunkGenerationState> states){
+        for(var state:states){
+            // DH retries a rejected parent unchanged. Only its split response descends to the leaves,
+            // where requireSupported still refuses unknown/outdated data without loading or predicting it.
+            if(!TurboChunkPolicy.canPredict(state))
+                throw new SplitRequired("Coarse section contains completed or protected terrain; request child sections");
+        }
     }
 
     private static CompletableFuture<ChunkGenerationState> chunkState(World world,int x,int z){

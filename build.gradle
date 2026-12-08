@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'no.jckf.dhs'
-version = 'v0.2.9'
+version = 'v0.2.10'
 description = 'Distant Horizons Support'
 
 java {
@@ -185,7 +185,7 @@ tasks.register('testTurboChunkPolicy', JavaExec) {
 }
 tasks.named('testTurboCore') { dependsOn 'testTurboChunkPolicy' }
 
-['AsyncBatch', 'TurboSqlitePersistence', 'RemoteWorldBorder', 'TurboPipeline', 'TurboWorldBorder', 'CachedBiomeLookup', 'HybridEncodingEquivalence', 'TurboPrefetchPlanner'].each { testName ->
+['AsyncBatch', 'TurboSqlitePersistence', 'RemoteWorldBorder', 'TurboPipeline', 'TurboWorldBorder', 'CachedBiomeLookup', 'HybridEncodingEquivalence', 'TurboPrefetchPlanner', 'TurboCoarseSourcePolicy', 'TurboFingerprintBudget'].each { testName ->
     tasks.register("test${testName}", JavaExec) {
         dependsOn tasks.named('standaloneTestClasses')
         classpath = sourceSets.standaloneTest.runtimeClasspath

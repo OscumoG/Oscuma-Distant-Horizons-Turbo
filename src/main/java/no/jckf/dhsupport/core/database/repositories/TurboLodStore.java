@@ -101,7 +101,7 @@ public final class TurboLodStore {
     public record Stats(long hits, long misses, long writes, long invalidations, long failures) {}
     public record BatchStats(long readRequests, long readQueries, long writeCommits, long committedRows) {}
     private record LoadRequest(Ticket ticket, String fingerprint, String compatibleFingerprint,
-                               String alternateCompatibleFingerprint, int sourceMask) {}
+                               String alternateCompatibleFingerprint, String v029Fingerprint, int sourceMask) {}
     private record SaveRequest(Ticket ticket, Entry entry) {}
     @FunctionalInterface private interface SqlTask<T> { T run() throws SQLException; }
 
@@ -168,12 +168,19 @@ public final class TurboLodStore {
     /** Two exact legacy representations may share the current canonical generation identity. */
     public CompletableFuture<Entry> load(Ticket ticket, String fingerprint, String compatibleFingerprint,
                                          String alternateCompatibleFingerprint) {
+        return load(ticket,fingerprint,compatibleFingerprint,alternateCompatibleFingerprint,null);
+    }
+
+    /** Exact v0.2.9 canonical identity in addition to the two supported v0.2.8 representations. */
+    public CompletableFuture<Entry> load(Ticket ticket, String fingerprint, String compatibleFingerprint,
+                                         String alternateCompatibleFingerprint, String v029Fingerprint) {
         owned(ticket); validateFingerprint(fingerprint);
         if (compatibleFingerprint != null) validateFingerprint(compatibleFingerprint);
         if (alternateCompatibleFingerprint != null) validateFingerprint(alternateCompatibleFingerprint);
+        if (v029Fingerprint != null) validateFingerprint(v029Fingerprint);
         synchronized (control) {
             return repository.submitDatabaseBatch(loads, new LoadRequest(ticket, fingerprint,
-                compatibleFingerprint, alternateCompatibleFingerprint, ticket.realMask));
+                compatibleFingerprint, alternateCompatibleFingerprint, v029Fingerprint, ticket.realMask));
         }
     }
 
@@ -191,11 +198,11 @@ public final class TurboLodStore {
         if (active.isEmpty()) return values;
         // Filters execute in SQLite before copying blobs. The historical precedence check and
         // prediction lookup share one statement and one read snapshot, even for coarse sections.
-        String sql = "WITH requested(ordinal,worldId,detail,x,z,fingerprint,compatibleFingerprint,alternateCompatibleFingerprint,sourceMask,minX,maxX,minZ,maxZ) AS (VALUES "
-            + String.join(",", Collections.nCopies(active.size(), "(?,?,?,?,?,?,?,?,?,?,?,?,?)")) + ") "
+        String sql = "WITH requested(ordinal,worldId,detail,x,z,fingerprint,compatibleFingerprint,alternateCompatibleFingerprint,v029Fingerprint,sourceMask,minX,maxX,minZ,maxZ) AS (VALUES "
+            + String.join(",", Collections.nCopies(active.size(), "(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")) + ") "
             + "SELECT requested.ordinal,t.fingerprint,t.realMask,t.version,t.timestamp,t.data,t.beacons FROM requested "
             + "JOIN turbo_lods t ON t.worldId=requested.worldId AND t.detail=requested.detail "
-            + "AND t.x=requested.x AND t.z=requested.z AND t.fingerprint IN(requested.fingerprint,requested.compatibleFingerprint,requested.alternateCompatibleFingerprint) "
+            + "AND t.x=requested.x AND t.z=requested.z AND t.fingerprint IN(requested.fingerprint,requested.compatibleFingerprint,requested.alternateCompatibleFingerprint,requested.v029Fingerprint) "
             + "AND t.version=" + LodModel.VERSION + " AND (requested.sourceMask=-1 OR t.realMask=requested.sourceMask) "
             + "WHERE NOT EXISTS(SELECT 1 FROM lods r WHERE r.worldId=requested.worldId "
             + "AND r.x BETWEEN requested.minX AND requested.maxX AND r.z BETWEEN requested.minZ AND requested.maxZ)";
@@ -203,14 +210,15 @@ public final class TurboLodStore {
             PreparedStatement statement = database.prepareAndReuse(sql);
             for (int row = 0; row < active.size(); row++) {
                 int i = active.get(row);
-                LoadRequest request = requests.get(i); Key key = request.ticket.key; int p = row * 13;
+                LoadRequest request = requests.get(i); Key key = request.ticket.key; int p = row * 14;
                 long scale = 1L << (key.detail - 6), x = key.x * scale, z = key.z * scale;
                 statement.setInt(p + 1, i); statement.setString(p + 2, key.world.toString());
                 statement.setInt(p + 3, key.detail); statement.setInt(p + 4, key.x); statement.setInt(p + 5, key.z);
                 statement.setString(p + 6, request.fingerprint); statement.setString(p + 7, request.compatibleFingerprint);
-                statement.setString(p + 8, request.alternateCompatibleFingerprint); statement.setInt(p + 9, request.sourceMask);
-                statement.setLong(p + 10, x); statement.setLong(p + 11, x + scale - 1);
-                statement.setLong(p + 12, z); statement.setLong(p + 13, z + scale - 1);
+                statement.setString(p + 8, request.alternateCompatibleFingerprint); statement.setString(p + 9, request.v029Fingerprint);
+                statement.setInt(p + 10, request.sourceMask);
+                statement.setLong(p + 11, x); statement.setLong(p + 12, x + scale - 1);
+                statement.setLong(p + 13, z); statement.setLong(p + 14, z + scale - 1);
             }
             readQueries.increment();
             try (ResultSet result = statement.executeQuery()) {

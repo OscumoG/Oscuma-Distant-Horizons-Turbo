@@ -17,7 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--jdk", type=Path, required=True)
-    parser.add_argument("--phase", choices=("sqlite-write", "sqlite-read", "mixed-write", "mixed-read", "fingerprint-read"), required=True)
+    parser.add_argument("--phase", choices=("sqlite-write", "sqlite-read", "mixed-write", "mixed-read", "fingerprint-read", "upgrade-read"), required=True)
     parser.add_argument("--baseline-jar", type=Path)
     parser.add_argument("--fingerprint-fixture", action="store_true")
     args = parser.parse_args()
@@ -30,6 +30,8 @@ def main():
         raise SystemExit("Test-only probe is missing")
     kind, phase = args.phase.split("-")
     flag = "sqlite_phase" if kind == "sqlite" else "mixed_equivalence"
+    if kind == "upgrade":
+        flag, phase = "large_fingerprint", "upgrade"
     if kind == "fingerprint":
         if not args.baseline_jar or not args.baseline_jar.is_file():
             parser.error("Fingerprint comparison requires --baseline-jar")

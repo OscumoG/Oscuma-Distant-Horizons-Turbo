@@ -71,7 +71,9 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                                     TurboBenchmarkSmoke.run(this,plugin,dh,target,benchmark);
                                 }
                             }
-                        }else if(System.getProperty("oscuma.turbo.fingerprint_baseline")!=null)
+                        }else if(System.getProperty("oscuma.turbo.large_fingerprint")!=null)
+                            TurboLargeFingerprintSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.large_fingerprint"));
+                        else if(System.getProperty("oscuma.turbo.fingerprint_baseline")!=null)
                             TurboFingerprintSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.fingerprint_baseline"));
                         else if(System.getProperty("oscuma.turbo.mixed_equivalence")!=null)
                             TurboMixedEquivalenceSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.mixed_equivalence"));

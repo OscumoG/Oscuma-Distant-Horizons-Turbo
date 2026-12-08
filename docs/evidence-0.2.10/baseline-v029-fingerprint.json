@@ -1,0 +1,24 @@
+{
+  "candidate_sha256": "73de585476e12e904785ceb4fa366c2ea84d6eba1a22e0762ed154b354710969",
+  "probe_sha256": "7fe422932da59cec4e045d3c2789faeaac9e0bdb40eb86115053181b1c359019",
+  "fixture_sha256": "32459663134547780e2ca8f10e516a3542a8baf579481b05421b615d55ac40fd",
+  "server_sha256": "a49e498c4973edbd1aaac2ca72da72e06ad8d423842f6a9595fab60e33f07cab",
+  "java_tool_options": "-XX:ActiveProcessorCount=4",
+  "results": [
+    {
+      "phase": "baseline",
+      "templates": 5420,
+      "original_raw_nbt_bytes": 410090727,
+      "repository_before": 7,
+      "repository_after": 1579,
+      "sampled_heap_peak_bytes": 742026944,
+      "maximum_heap_bytes": 2147483648,
+      "compute_ms": 3127.93,
+      "expected_old_budget_failure": true,
+      "writes": 0,
+      "hits": 0,
+      "synthetic_playable_chunks": 0
+    }
+  ],
+  "scope": "Large real NBT regression; no speed benchmark"
+}

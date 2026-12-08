@@ -221,6 +221,7 @@ public final class TurboSqlitePersistenceTest {
                 var release = blockDatabase(fixture);
                 CompletableFuture<TurboLodStore.Entry> compatible, wrongAlias, noAlias, wrongWorld, wrongMask, direct;
                 CompletableFuture<TurboLodStore.Entry> alternate, alternateOnly, wrongAlternate, alternateWorld, alternateMask;
+                CompletableFuture<TurboLodStore.Entry> v029, v029Only, wrongV029, v029World, v029Mask;
                 try {
                     compatible = fixture.store.load(old, current, FINGERPRINT);
                     wrongAlias = fixture.store.load(old, current, unrelated);
@@ -233,6 +234,11 @@ public final class TurboSqlitePersistenceTest {
                     wrongAlternate = fixture.store.load(old, current, unrelated, "d".repeat(64));
                     alternateWorld = fixture.store.load(other, current, unrelated, FINGERPRINT);
                     alternateMask = fixture.store.load(mask, current, unrelated, FINGERPRINT);
+                    v029 = fixture.store.load(old, current, unrelated, "d".repeat(64), FINGERPRINT);
+                    v029Only = fixture.store.load(old, current, null, null, FINGERPRINT);
+                    wrongV029 = fixture.store.load(old, current, unrelated, null, "d".repeat(64));
+                    v029World = fixture.store.load(other, current, null, null, FINGERPRINT);
+                    v029Mask = fixture.store.load(mask, current, null, null, FINGERPRINT);
                 } finally { release.countDown(); }
                 var actual = await(compatible);
                 check(actual != null && actual.fingerprint().equals(FINGERPRINT), "exact compatible hash accepted without relabeling stored fingerprint");
@@ -250,6 +256,14 @@ public final class TurboSqlitePersistenceTest {
                 check(await(wrongAlternate) == null, "unrelated second alias remains a miss");
                 check(await(alternateWorld) == null, "second alias retains exact world and coordinate key");
                 check(await(alternateMask) == null, "second alias retains exact source-mask check");
+                var v029Value = await(v029);
+                check(v029Value != null && v029Value.fingerprint().equals(FINGERPRINT),
+                    "v029 exact identity accepted without rewriting or relabeling stored output");
+                same(expected, v029Value.model());
+                check(await(v029Only) != null, "v029 identity works with both v028 aliases null");
+                check(await(wrongV029) == null, "unrelated v029 identity remains a miss");
+                check(await(v029World) == null, "v029 compatibility retains world and coordinate key");
+                check(await(v029Mask) == null, "v029 compatibility retains source-mask check");
                 check(fixture.store.batchStats().readQueries() == 1, "mixed compatibility reads share one bounded query");
                 check(fixture.store.stats().writes() == 2, "compatible reads do not migrate or rewrite stored bytes");
                 await(fixture.repository.saveLodAsync(WORLD, -24, 19, new byte[]{99}, new byte[4], LodModel.VERSION));
@@ -257,11 +271,13 @@ public final class TurboSqlitePersistenceTest {
                     "historical real data still takes precedence over a compatible prediction");
                 check(await(fixture.store.load(old, current, unrelated, FINGERPRINT)) == null,
                     "historical real data takes precedence over second compatible alias");
+                check(await(fixture.store.load(old, current, null, null, FINGERPRINT)) == null,
+                    "historical real data takes precedence over v029 compatible identity");
             }
         }
         try (var fixture = new Fixture(file); var ticket = fixture.store.begin(OTHER_WORLD, 6, -25, 19)) {
             fixture.store.recordSources(ticket, 0);
-            var old = await(fixture.store.load(ticket, current, null, FINGERPRINT));
+            var old = await(fixture.store.load(ticket, current, null, null, FINGERPRINT));
             check(old != null && old.fingerprint().equals(FINGERPRINT), "compatible cache survives process reopen");
             check(await(fixture.store.load(ticket, current)) == null, "reading alias did not silently change persisted identity");
             check(await(fixture.store.save(ticket, new TurboLodStore.Entry(old.model(), current, 0))),
@@ -450,8 +466,11 @@ public final class TurboSqlitePersistenceTest {
                 var reads = new ArrayList<CompletableFuture<TurboLodStore.Entry>>();
                 for (int i = 0; i < tickets.size(); i++) {
                     var ticket = tickets.get(i);
-                    reads.add(i % 2 == 0 ? fixture.store.load(ticket, FINGERPRINT)
-                        : fixture.store.load(ticket, "b".repeat(64), "c".repeat(64), FINGERPRINT));
+                    reads.add(switch(i % 3) {
+                        case 0 -> fixture.store.load(ticket, FINGERPRINT);
+                        case 1 -> fixture.store.load(ticket, "b".repeat(64), "c".repeat(64), FINGERPRINT);
+                        default -> fixture.store.load(ticket, "b".repeat(64), null, null, FINGERPRINT);
+                    });
                 }
                 var wrongIdentity = fixture.store.load(tickets.get(1), "b".repeat(64));
                 var retired = fixture.store.begin(WORLD, 6, 5000, 5000);

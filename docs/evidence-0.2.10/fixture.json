@@ -1,0 +1,15 @@
+{
+  "source_sha256": "eeaff932d07f32c957df0ee5e5ac6378c9361ce32366858872590abe22b90785",
+  "fixture_sha256": "32459663134547780e2ca8f10e516a3542a8baf579481b05421b615d55ac40fd",
+  "data_pack_format": [
+    121,
+    0
+  ],
+  "templates": 5420,
+  "raw_nbt_bytes": 410090727,
+  "gzip_nbt_bytes": 34005624,
+  "maximum_single_raw_nbt_bytes": 4240801,
+  "worldgen_definitions": 0,
+  "functions": 0,
+  "original_nbt_bytes_preserved": true
+}

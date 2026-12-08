@@ -158,6 +158,8 @@ public class DhsCommand implements CommandExecutor
 
         var service=this.plugin.getDhSupport().getTurboService();
         if(service!=null){
+            service.predictionPersistence().forEach((world,state)->sender.sendMessage(ChatColor.DARK_PURPLE
+                +"Persistencia de predicciones ["+world+"]: "+ChatColor.YELLOW+state+ChatColor.DARK_PURPLE+"."));
             var queue=service.queueStats();var metrics=service.metrics();var phases=metrics.phases();
             sender.sendMessage(ChatColor.DARK_PURPLE+"Turbo: "+ChatColor.YELLOW+queue.pending()+ChatColor.DARK_PURPLE+" secciones en curso ("
                 +queue.background()+" anticipadas); "+queue.computing()+" trabajadores ocupados; "+queue.cacheHits()+" aciertos RAM.");

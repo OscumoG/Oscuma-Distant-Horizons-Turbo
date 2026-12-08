@@ -1,0 +1,38 @@
+{
+  "candidate_sha256": "aae17f621018ba021c3804de88da23e8d7b878c4ae7a05cee34a02b66283a79d",
+  "probe_sha256": "a9a883aebf3bce20ee3509874ccefefc13837de5fcd23f2599604d686e236bca",
+  "fixture_sha256": "32459663134547780e2ca8f10e516a3542a8baf579481b05421b615d55ac40fd",
+  "server_sha256": "a49e498c4973edbd1aaac2ca72da72e06ad8d423842f6a9595fab60e33f07cab",
+  "java_tool_options": "-XX:ActiveProcessorCount=4",
+  "results": [
+    {
+      "phase": "write",
+      "templates": 5420,
+      "original_raw_nbt_bytes": 410090727,
+      "repository_before": 7,
+      "repository_after": 7,
+      "sampled_heap_peak_bytes": 767557632,
+      "maximum_heap_bytes": 2147483648,
+      "compute_ms": 18663.15,
+      "expected_old_budget_failure": false,
+      "writes": 1,
+      "hits": 0,
+      "synthetic_playable_chunks": 0
+    },
+    {
+      "phase": "read",
+      "templates": 5420,
+      "original_raw_nbt_bytes": 410090727,
+      "repository_before": 0,
+      "repository_after": 0,
+      "sampled_heap_peak_bytes": 550948752,
+      "maximum_heap_bytes": 2147483648,
+      "compute_ms": 18161.5,
+      "expected_old_budget_failure": false,
+      "writes": 0,
+      "hits": 1,
+      "synthetic_playable_chunks": 0
+    }
+  ],
+  "scope": "Large real NBT regression; no speed benchmark"
+}

@@ -1,10 +1,17 @@
 # Oscuma Distant Horizons Turbo
 
-Server-side Distant Horizons support for **Minecraft 26.3** and **Java 25**. Version **v0.2.9** separates CPU work from asynchronous I/O and admission waits, batches SQLite operations, and prepares durable LODs ahead of moving players or through a progressive area warmup. Generated LODs remain in the configured **`data.sqlite`**.
+Server-side Distant Horizons support for **Minecraft 26.3** and **Java 25**. Version **v0.2.10** fixes repeated coarse requests around protected terrain and restores persistent prediction support for large structure packs. It retains the asynchronous pipeline, grouped SQLite operations and progressive warmup introduced in v0.2.9. Generated LODs remain in the configured **`data.sqlite`**.
 
 The plugin keeps the Bukkit name **DHSupport**, existing world/server keys and the original `lods` table. It targets **DH 3.4.0 / protocol 17** with the unmodified DH client. LOD data is transmitted without deliberately transmitting the world seed. The fork combines DHS's GPL server integration with the attributed MIT detached-generation code from Pocky-l/dhturbo; see `LICENSE`, `licenses/`, and [the upstream DHS documentation](docs/upstream-dhs-readme.md).
 
-This release is tested against **Folia 26.3** and the unmodified **DH 3.4.0 codec**. Server measurements, upgrade/restart tests, and their limits are recorded in [performance-0.2.9.md](docs/performance-0.2.9.md). Server sections/s and the DH client's chunks/s counter are different measurements. A graphical client and the production OscumaCraft stack have not been benchmarked for v0.2.9.
+The target runtime is **Folia 26.3** with **DH 3.4.0 / protocol 17**. The v0.2.10 incident and correction are recorded in [diagnostico-0.2.10.md](docs/diagnostico-0.2.10.md), with final-artifact gates in [validacion-0.2.10.md](docs/validacion-0.2.10.md). The earlier v0.2.9 throughput measurements remain in [performance-0.2.9.md](docs/performance-0.2.9.md); they are not new v0.2.10 measurements. Server sections/s and the DH client's estimated chunks/s counter are different measurements.
+
+## Fixes in v0.2.10
+
+- **Split protected coarse requests:** details 7/8 containing completed, outdated or unknown chunks now request child sections. The client can advance through healthy children instead of repeatedly requesting the same rejected parent. Detail-6 leaves retain their existing protections and never load or upgrade unsupported chunks.
+- **Bounded fingerprints for large packs:** source bytes are hashed through a small buffer with separate finite limits for total work and retained NBT. Uncached structure templates are loaded temporarily, one at a time, without filling Minecraft's structure repository. Effective resources and in-memory overrides remain part of the identity.
+- **Preserve existing SQLite results:** exact compatibility identities recognize both delivered v0.2.8 and v0.2.9 JARs when their world, generation resources and source categories match. No database reset is needed.
+- **Visible persistence state:** `/dhs status` now identifies prediction persistence as pending, active, configured off or unavailable for each world, including the failure reason. Zero SQL errors alone no longer hides a fingerprint failure.
 
 ## What changed in v0.2.9
 
@@ -145,6 +152,6 @@ The center is in **blocks** and the radius is in **chunks** (1–1024). The plan
 
 ## Installation
 
-Follow [the v0.2.9 installation guide](docs/instalacion-0.2.md). Keep one DHSupport implementation, replace its JAR during a clean server stop, retain the configuration and complete `plugins/DHSupport` data, then start and check `/dhs status`.
+Follow [the v0.2.10 installation guide](docs/instalacion-0.2.md). Keep one DHSupport implementation, replace its JAR during a clean server stop, retain the configuration and complete `plugins/DHSupport` data, then start and check `/dhs status`.
 
 The upgrade creates `turbo_lods` if it is absent and retains the table already used by v0.2.8, without clearing the original database. A rollback to a DHS implementation without Turbo persistence can keep the database and original `lods` rows; that implementation will ignore `turbo_lods`. Preserve the same world/server identifiers throughout.

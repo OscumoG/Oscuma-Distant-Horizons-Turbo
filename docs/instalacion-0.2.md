@@ -1,16 +1,16 @@
-# Oscuma DH Turbo v0.2.9 — instalación y uso
+# Oscuma DH Turbo v0.2.10 — instalación y uso
 
 Para **Folia 26.3, Java 25 y cliente Distant Horizons 3.4.0**. El plugin mantiene el nombre Bukkit `DHSupport`, la ruta de base de datos y los identificadores de mundos.
 
-La actualización separa el muestreo y la compresión de las esperas de E/S, agrupa consultas y escrituras SQLite y añade preparación progresiva y anticipación por movimiento. Los resultados medidos y las condiciones exactas están en [performance-0.2.9.md](performance-0.2.9.md). Las cifras del servidor no equivalen al contador de chunks/s del cliente.
+La v0.2.10 corrige las solicitudes repetidas de secciones grandes que contienen terreno protegido y el límite de identidad que desactivaba la persistencia con paquetes grandes de estructuras. Conserva el perfil de rendimiento y la configuración de v0.2.9; basta sustituir el JAR. El diagnóstico está en [diagnostico-0.2.10.md](diagnostico-0.2.10.md) y las pruebas del JAR final en [validacion-0.2.10.md](validacion-0.2.10.md). Las mediciones anteriores de v0.2.9 permanecen en [performance-0.2.9.md](performance-0.2.9.md) y no equivalen al contador de chunks/s del cliente.
 
 ## Actualizar
 
 1. Detén el servidor limpiamente y conserva una copia de `plugins/DHSupport` y de tu configuración. Un apagado limpio permite terminar las escrituras y cerrar SQLite.
-2. Sustituye el JAR de DHSupport por `Oscuma-Distant-Horizons-Turbo-v0.2.9.jar`. Deja una sola implementación de DHSupport en `plugins`.
+2. Sustituye el JAR de DHSupport por `Oscuma-Distant-Horizons-Turbo-v0.2.10.jar`. Deja una sola implementación de DHSupport en `plugins`.
 3. Conserva `data.sqlite` y la misma `database_path`. No cambies `server_key`, `level_key_prefix` ni los identificadores de los mundos. Si copias una base mientras el servidor sigue activo, la copia debe incluir un estado SQLite consistente con su WAL; evita borrar archivos laterales vivos.
 4. Aplica la configuración preparada o integra las opciones siguientes. El archivo preparado para OscumaCraft mantiene los radios por mundo y los ajustes previos de terreno.
-5. Inicia el servidor, verifica la versión en el registro y consulta `/dhs status`. Conecta un cliente compatible y comprueba que aumenten las lecturas reutilizadas y los guardados sin errores SQLite.
+5. Inicia el servidor, verifica la versión en el registro y consulta `/dhs status`. Conecta un cliente compatible y comprueba que aumenten las lecturas reutilizadas y los guardados. La nueva línea `Persistencia de predicciones [mundo]` muestra si la huella está pendiente, activa, desactivada por configuración o no disponible con su motivo; esta comprobación complementa el contador de errores SQL.
 
 `/dhs reload` sirve para cambios de configuración; reemplazar el JAR requiere un stop/start limpio. Esta entrega no instala ni reinicia automáticamente el servidor de producción.
 
@@ -84,7 +84,7 @@ Usa **`/dhs turbo pregen`** para este flujo. El comando histórico `/dhs pregen`
 
 El cliente recibe niveles gruesos únicamente cuando solicita esas secciones. Preparar un nivel 8 no sustituye de forma forzada una solicitud de nivel 6 ni envía padres no solicitados. La política del cliente y su conversión/renderizado siguen determinando cuándo aparece el horizonte.
 
-## Datos guardados y actualización desde v0.2.8
+## Datos guardados y actualización desde v0.2.8/v0.2.9
 
 | Datos | Ubicación y reutilización |
 | --- | --- |
@@ -95,6 +95,8 @@ El cliente recibe niveles gruesos únicamente cuando solicita esas secciones. Pr
 La tabla `turbo_lods`, ya utilizada por v0.2.8, no sustituye ni vacía la original; se crea automáticamente si todavía no existe. Las predicciones persistidas no caducan simplemente por el paso del tiempo o por reiniciar. Al cambiar realmente recursos, generador, ajustes, servidor o terreno, se rechaza la entrada obsoleta y se reconstruye cuando corresponda.
 
 La v0.2.9 incluye un alias de compatibilidad para el **JAR exacto v0.2.8 entregado**, SHA-256 `610ff60dd6a7759993cef4debdfc70dff66c175f17b44f3d9d3cd914a79a11e5`. Calcula la huella anterior con los mismos recursos y ajustes y la identidad conocida del código compatible. También reconoce las dos huellas anteriores que resultan de una plantilla vacía temporal de Minecraft 26.3, ausente en los recursos, que puede aparecer durante la generación real y desaparecer al reiniciar. Así puede reutilizar su trabajo sin aceptar filas de otro mundo, semilla, configuración, versión de servidor o procedencia. La lectura no recomprime ni cambia los timestamps. La identidad nueva excluye únicamente plantillas vacías temporales sin una fuente; los archivos de plantilla y los overrides en memoria no vacíos siguen comprobándose. Así evita que ese detalle temporal invalide trabajo nuevo al reiniciar. Otros builds antiguos pueden necesitar regeneración de predicciones; las filas reales históricas se conservan.
+
+La v0.2.10 también reconoce la identidad canónica del **JAR exacto v0.2.9 entregado**, SHA-256 `73de585476e12e904785ceb4fa366c2ea84d6eba1a22e0762ed154b354710969`. Reutiliza sus filas compatibles sin recomprimirlas ni cambiar sus fechas. Los presupuestos ampliados permiten comprobar paquetes grandes completos y las plantillas se procesan temporalmente, sin llenar el repositorio de Minecraft.
 
 Lo que una versión anterior dejó únicamente en RAM no puede recuperarse del disco después de detenerla. No se importan los viejos archivos `.tdc`. Las secciones que vuelvan a solicitarse se calculan y quedan guardadas por la ruta actual.
 
