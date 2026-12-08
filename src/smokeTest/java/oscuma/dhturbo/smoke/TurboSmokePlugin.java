@@ -71,7 +71,13 @@ public final class TurboSmokePlugin extends JavaPlugin implements Listener {
                                     TurboBenchmarkSmoke.run(this,plugin,dh,target,benchmark);
                                 }
                             }
-                        }else if(System.getProperty("oscuma.turbo.sqlite_phase")!=null)
+                        }else if(System.getProperty("oscuma.turbo.fingerprint_baseline")!=null)
+                            TurboFingerprintSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.fingerprint_baseline"));
+                        else if(System.getProperty("oscuma.turbo.mixed_equivalence")!=null)
+                            TurboMixedEquivalenceSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.mixed_equivalence"));
+                        else if(Boolean.getBoolean("oscuma.turbo.prefetch"))
+                            TurboPrefetchSmoke.run(this,plugin,dh,world);
+                        else if(System.getProperty("oscuma.turbo.sqlite_phase")!=null)
                             TurboSqliteSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.sqlite_phase"));
                         else if(System.getProperty("oscuma.turbo.cache_phase")!=null)
                             TurboCacheSmoke.run(this,dh,world,System.getProperty("oscuma.turbo.cache_phase"));

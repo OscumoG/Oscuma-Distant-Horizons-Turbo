@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import zipfile
 import pathlib
 import queue
@@ -24,12 +25,13 @@ p.add_argument("--dimensions",action="store_true")
 p.add_argument("--extra-dimension", action="append", default=[], metavar="NAMESPACE:PATH",
                help="Include a named datapack dimension in the benchmark")
 p.add_argument("--pressure",action="store_true")
+p.add_argument("--prefetch",action="store_true",help="Verify bounded progressive preparation, durable reuse and foreground priority")
 p.add_argument("--legacy",action="store_true",help="Verify mixed historical-row retention and atomic complete replacement")
 p.add_argument("--cache",action="store_true",help="Verify SQLite restart reuse and same-pack content invalidation")
 p.add_argument("--benchmark", choices=["legacy", "turbo"],
                help="Measure cold LOD requests through the selected production code path in a fresh world")
-p.add_argument("--concurrency", type=int, choices=range(1, 9), default=4)
-p.add_argument("--sections", type=int, choices=range(4, 33), default=16)
+p.add_argument("--concurrency", type=int, choices=range(1, 129), default=4)
+p.add_argument("--sections", type=int, choices=range(4, 129), default=16)
 p.add_argument("--datapack", type=pathlib.Path, action="append", default=[],
                help="Copy a ZIP datapack into the disposable world, in the supplied load order")
 p.add_argument("--worldgen-plugin", type=pathlib.Path, action="append", default=[],
@@ -39,7 +41,7 @@ p.add_argument("--server-runtime",type=pathlib.Path,
                help="Copy only libraries and versions from an existing test runtime for offline execution")
 p.add_argument("--port",type=int,default=25581)
 a = p.parse_args()
-if a.benchmark and (a.pressure or a.legacy or a.cache or a.structures or a.vegetation != "approximate"):
+if a.benchmark and (a.pressure or a.prefetch or a.legacy or a.cache or a.structures or a.vegetation != "approximate"):
     p.error("Benchmark mode uses the same conservative settings in both runs")
 if (a.datapack or a.worldgen_plugin) and not a.benchmark:
     p.error("Custom world generation requires benchmark mode; smoke fixtures use pinned vanilla terrain")
@@ -123,7 +125,8 @@ enabled_packs = ",".join(["vanilla", *("file/" + pack.name for pack in a.datapac
 def run(phase=None):
     log = work / ("smoke-"+phase+"-console.log" if phase else "smoke-console.log")
     flags = ["-Doscuma.turbo.smoke=true", "-Doscuma.turbo.dimensions="+str(a.dimensions).lower(),
-             "-Doscuma.turbo.pressure="+str(a.pressure).lower(), "-Doscuma.turbo.legacy="+str(a.legacy).lower()]
+             "-Doscuma.turbo.pressure="+str(a.pressure).lower(), "-Doscuma.turbo.legacy="+str(a.legacy).lower(),
+             "-Doscuma.turbo.prefetch="+str(a.prefetch).lower()]
     if phase: flags.append("-Doscuma.turbo.cache_phase="+phase)
     if a.benchmark:
         flags.extend([f"-Doscuma.turbo.benchmark={a.benchmark}",
@@ -207,9 +210,10 @@ if a.benchmark:
     if a.dimensions:
         dimensions += ["minecraft:the_nether", "minecraft:the_end"]
     dimensions += a.extra_dimension
-    if [result["dimension"] for result in results] != dimensions:
+    if [result["dimension"] for result in results if result.get("phase", "cold") == "cold"] != dimensions:
         raise SystemExit(f"Benchmark results did not cover the requested dimensions: {dimensions}")
-    for result, dimension in zip(results, dimensions):
+    for result in results:
+        dimension = result["dimension"]
         namespace, name = dimension.split(":")
         region_dir = world / "dimensions" / namespace / name / "region"
         benchmark_regions = [region for z in (511, 512, 513) for region in region_dir.glob(f"r.*.{z}.mca")]
@@ -220,6 +224,11 @@ if a.benchmark:
     report = {
         "mode": a.benchmark, "seed": 9172317, "server_sha256": digest(a.server),
         "candidate_sha256": digest(a.plugin), "probe_sha256": digest(a.probe), "results": results,
+        "effective_config_sha256": digest(plugins / "DHSupport" / "config.yml"),
+        "java_tool_options": os.environ.get("JAVA_TOOL_OPTIONS", ""),
+        "measurement_scope": "Server request to completed LOD; no network or graphical client",
+        "load_guard_enabled": a.pressure,
+        "sections_per_phase": a.sections, "request_concurrency": a.concurrency,
         "datapacks": [{"name": p.name, "sha256": digest(p)} for p in a.datapack],
         "worldgen_plugins": [{"name": p.name, "sha256": digest(p)} for p in a.worldgen_plugin],
         "database_size_bytes": database.stat().st_size if database.is_file() else 0,

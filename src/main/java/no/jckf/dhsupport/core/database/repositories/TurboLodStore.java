@@ -10,6 +10,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -46,16 +49,13 @@ public final class TurboLodStore {
             PRIMARY KEY (worldId, detail, x, z)
         ) WITHOUT ROWID
         """;
-    private static final String LOAD = "SELECT fingerprint, realMask, version, timestamp, data, beacons "
-        + "FROM turbo_lods WHERE worldId = ? AND detail = ? AND x = ? AND z = ?";
     private static final String SAVE = "INSERT INTO turbo_lods "
         + "(worldId, detail, x, z, fingerprint, realMask, version, timestamp, data, beacons) "
-        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        + "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM lods "
+        + "WHERE worldId = ? AND x BETWEEN ? AND ? AND z BETWEEN ? AND ?) "
         + "ON CONFLICT(worldId, detail, x, z) DO UPDATE SET "
         + "fingerprint=excluded.fingerprint, realMask=excluded.realMask, version=excluded.version, "
         + "timestamp=excluded.timestamp, data=excluded.data, beacons=excluded.beacons";
-    private static final String REAL_EXISTS = "SELECT EXISTS(SELECT 1 FROM lods "
-        + "WHERE worldId = ? AND x BETWEEN ? AND ? AND z BETWEEN ? AND ?)";
     private static final String DELETE = "DELETE FROM turbo_lods WHERE worldId = ? AND ("
         + "(detail = 6 AND x = ? AND z = ?) OR "
         + "(detail = 7 AND x = ? AND z = ?) OR "
@@ -99,6 +99,10 @@ public final class TurboLodStore {
     }
 
     public record Stats(long hits, long misses, long writes, long invalidations, long failures) {}
+    public record BatchStats(long readRequests, long readQueries, long writeCommits, long committedRows) {}
+    private record LoadRequest(Ticket ticket, String fingerprint, String compatibleFingerprint,
+                               String alternateCompatibleFingerprint, int sourceMask) {}
+    private record SaveRequest(Ticket ticket, Entry entry) {}
     @FunctionalInterface private interface SqlTask<T> { T run() throws SQLException; }
 
     private final Database database;
@@ -107,6 +111,9 @@ public final class TurboLodStore {
     private final Map<Key, Set<Ticket>> tickets = new HashMap<>();
     private final LongAdder hits = new LongAdder(), misses = new LongAdder(), writes = new LongAdder();
     private final LongAdder invalidations = new LongAdder(), failures = new LongAdder();
+    private final LongAdder readRequests = new LongAdder(), readQueries = new LongAdder(), writeCommits = new LongAdder();
+    private final AsyncLodRepository.DatabaseBatch<LoadRequest, Entry> loads = this::loadBatch;
+    private final AsyncLodRepository.DatabaseBatch<SaveRequest, Boolean> saves = this::saveBatch;
     private volatile boolean initialized;
 
     public TurboLodStore(Database database, AsyncLodRepository repository) {
@@ -146,35 +153,98 @@ public final class TurboLodStore {
     }
 
     public CompletableFuture<Entry> load(Ticket ticket, String fingerprint) {
+        return load(ticket, fingerprint, null);
+    }
+
+    /**
+     * Accept one explicitly computed compatible build identity, with every world/resource/source
+     * check unchanged. This is an exact alternative hash, never a wildcard or a schema-only match.
+     * The returned entry keeps its stored fingerprint; reading never rewrites bytes or timestamps.
+     */
+    public CompletableFuture<Entry> load(Ticket ticket, String fingerprint, String compatibleFingerprint) {
+        return load(ticket, fingerprint, compatibleFingerprint, null);
+    }
+
+    /** Two exact legacy representations may share the current canonical generation identity. */
+    public CompletableFuture<Entry> load(Ticket ticket, String fingerprint, String compatibleFingerprint,
+                                         String alternateCompatibleFingerprint) {
         owned(ticket); validateFingerprint(fingerprint);
+        if (compatibleFingerprint != null) validateFingerprint(compatibleFingerprint);
+        if (alternateCompatibleFingerprint != null) validateFingerprint(alternateCompatibleFingerprint);
         synchronized (control) {
-            return task("load", () -> {
-                requireCurrent(ticket);
-                if (hasRealLod(ticket.key)) { misses.increment(); return null; }
-                PreparedStatement statement = database.prepareAndReuse(LOAD);
-                bindKey(statement, ticket.key);
-                try (ResultSet result = statement.executeQuery()) {
-                    if (!result.next() || !fingerprint.equals(result.getString("fingerprint"))
-                        || result.getInt("version") != LodModel.VERSION) {
-                        misses.increment(); return null;
+            return repository.submitDatabaseBatch(loads, new LoadRequest(ticket, fingerprint,
+                compatibleFingerprint, alternateCompatibleFingerprint, ticket.realMask));
+        }
+    }
+
+    private List<AsyncLodRepository.BatchResult<Entry>> loadBatch(List<LoadRequest> requests) {
+        if (!initialized) throw new IllegalStateException("Turbo SQLite store not initialized");
+        var values = new ArrayList<AsyncLodRepository.BatchResult<Entry>>(
+            Collections.nCopies(requests.size(), AsyncLodRepository.BatchResult.success(null)));
+        var active = new ArrayList<Integer>(requests.size());
+        for (int i = 0; i < requests.size(); i++) {
+            if (requests.get(i).ticket.isValid()) active.add(i);
+            else values.set(i, AsyncLodRepository.BatchResult.failed(
+                new CancellationException("Persisted section changed or unloaded")));
+        }
+        readRequests.add(requests.size());
+        if (active.isEmpty()) return values;
+        // Filters execute in SQLite before copying blobs. The historical precedence check and
+        // prediction lookup share one statement and one read snapshot, even for coarse sections.
+        String sql = "WITH requested(ordinal,worldId,detail,x,z,fingerprint,compatibleFingerprint,alternateCompatibleFingerprint,sourceMask,minX,maxX,minZ,maxZ) AS (VALUES "
+            + String.join(",", Collections.nCopies(active.size(), "(?,?,?,?,?,?,?,?,?,?,?,?,?)")) + ") "
+            + "SELECT requested.ordinal,t.fingerprint,t.realMask,t.version,t.timestamp,t.data,t.beacons FROM requested "
+            + "JOIN turbo_lods t ON t.worldId=requested.worldId AND t.detail=requested.detail "
+            + "AND t.x=requested.x AND t.z=requested.z AND t.fingerprint IN(requested.fingerprint,requested.compatibleFingerprint,requested.alternateCompatibleFingerprint) "
+            + "AND t.version=" + LodModel.VERSION + " AND (requested.sourceMask=-1 OR t.realMask=requested.sourceMask) "
+            + "WHERE NOT EXISTS(SELECT 1 FROM lods r WHERE r.worldId=requested.worldId "
+            + "AND r.x BETWEEN requested.minX AND requested.maxX AND r.z BETWEEN requested.minZ AND requested.maxZ)";
+        try {
+            PreparedStatement statement = database.prepareAndReuse(sql);
+            for (int row = 0; row < active.size(); row++) {
+                int i = active.get(row);
+                LoadRequest request = requests.get(i); Key key = request.ticket.key; int p = row * 13;
+                long scale = 1L << (key.detail - 6), x = key.x * scale, z = key.z * scale;
+                statement.setInt(p + 1, i); statement.setString(p + 2, key.world.toString());
+                statement.setInt(p + 3, key.detail); statement.setInt(p + 4, key.x); statement.setInt(p + 5, key.z);
+                statement.setString(p + 6, request.fingerprint); statement.setString(p + 7, request.compatibleFingerprint);
+                statement.setString(p + 8, request.alternateCompatibleFingerprint); statement.setInt(p + 9, request.sourceMask);
+                statement.setLong(p + 10, x); statement.setLong(p + 11, x + scale - 1);
+                statement.setLong(p + 12, z); statement.setLong(p + 13, z + scale - 1);
+            }
+            readQueries.increment();
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) {
+                    int index = result.getInt("ordinal"); LoadRequest request = requests.get(index); Key key = request.ticket.key;
+                    try {
+                        LodModel model = LodModel.create().setWorldId(key.world).setDetailLevel(key.detail)
+                            .setX(key.x).setZ(key.z).setVersion(result.getInt("version"))
+                            .setTimestamp(result.getInt("timestamp")).setData(result.getBytes("data"))
+                            .setBeacons(result.getBytes("beacons")).setTurboTransient(true);
+                        values.set(index, AsyncLodRepository.BatchResult.success(
+                            new Entry(model, result.getString("fingerprint"), result.getInt("realMask"))));
+                    } catch (RuntimeException invalid) {
+                        values.set(index, AsyncLodRepository.BatchResult.failed(invalid));
                     }
-                    int realMask = result.getInt("realMask");
-                    synchronized (control) {
-                        requireCurrent(ticket);
-                        if (ticket.realMask != -1 && ticket.realMask != realMask) {
-                            misses.increment(); return null;
-                        }
-                    }
-                    LodModel model = LodModel.create().setWorldId(ticket.key.world).setDetailLevel(ticket.key.detail)
-                        .setX(ticket.key.x).setZ(ticket.key.z).setVersion(result.getInt("version"))
-                        .setTimestamp(result.getInt("timestamp")).setData(result.getBytes("data"))
-                        .setBeacons(result.getBytes("beacons")).setTurboTransient(true);
-                    Entry entry = new Entry(model, fingerprint, realMask);
-                    requireCurrent(ticket);
-                    hits.increment();
-                    return entry;
                 }
-            });
+            }
+            for (int i = 0; i < requests.size(); i++) {
+                var request = requests.get(i); var value = values.get(i);
+                synchronized (control) {
+                    if (!request.ticket.isValid()) {
+                        values.set(i, AsyncLodRepository.BatchResult.failed(new CancellationException("Persisted section changed or unloaded")));
+                        continue;
+                    }
+                    if (value.failure() != null) continue;
+                    if (value.value() != null && request.ticket.realMask != -1 && request.ticket.realMask != value.value().realMask)
+                        value = AsyncLodRepository.BatchResult.success(null);
+                }
+                values.set(i, value);
+                if (value.value() == null) misses.increment(); else hits.increment();
+            }
+            return values;
+        } catch (SQLException failure) {
+            throw failure("load", failure);
         }
     }
 
@@ -183,22 +253,57 @@ public final class TurboLodStore {
         checkKey(ticket, entry.model);
         synchronized (control) {
             if (ticket.realMask != entry.realMask) throw new IllegalStateException("Unverified prediction sources");
-            return task("save", () -> {
-                if (!ticket.isValid() || hasRealLod(ticket.key)) return false;
-                PreparedStatement statement = database.prepareAndReuse(SAVE);
-                bindKey(statement, ticket.key);
-                statement.setString(5, entry.fingerprint);
-                statement.setInt(6, entry.realMask);
-                statement.setInt(7, entry.model.getVersion());
-                statement.setInt(8, entry.model.getTimestamp());
-                statement.setBytes(9, entry.model.getData());
-                statement.setBytes(10, entry.model.getBeacons());
-                // A racing invalidation is already queued behind this operation and will delete this row.
-                statement.executeUpdate();
-                writes.increment();
-                return ticket.isValid();
-            });
+            return repository.submitDatabaseBatch(saves, new SaveRequest(ticket, entry),
+                (long)entry.model.getData().length + entry.model.getBeacons().length);
         }
+    }
+
+    /** Several adjacent predictions share one durable FULL/WAL commit, without delaying an idle queue. */
+    private List<AsyncLodRepository.BatchResult<Boolean>> saveBatch(List<SaveRequest> requests) {
+        if (!initialized) throw new IllegalStateException("Turbo SQLite store not initialized");
+        boolean[] changed = new boolean[requests.size()];
+        int written = 0;
+        try {
+            Connection connection = database.getConnection();
+            if (!connection.getAutoCommit()) throw new SQLException("Unexpected nested LOD transaction");
+            // A single guarded UPSERT is already atomic and durable in auto-commit mode.
+            boolean transaction = requests.size() > 1;
+            if (transaction) connection.setAutoCommit(false);
+            try {
+                PreparedStatement statement = database.prepareAndReuse(SAVE);
+                for (int i = 0; i < requests.size(); i++) {
+                    SaveRequest request = requests.get(i); Ticket ticket = request.ticket; Entry entry = request.entry;
+                    if (!ticket.isValid()) continue;
+                    bindKey(statement, ticket.key);
+                    statement.setString(5, entry.fingerprint); statement.setInt(6, entry.realMask);
+                    statement.setInt(7, entry.model.getVersion()); statement.setInt(8, entry.model.getTimestamp());
+                    statement.setBytes(9, entry.model.getData()); statement.setBytes(10, entry.model.getBeacons());
+                    long scale = 1L << (ticket.key.detail - 6), x = ticket.key.x * scale, z = ticket.key.z * scale;
+                    statement.setString(11, ticket.key.world.toString());
+                    statement.setLong(12, x); statement.setLong(13, x + scale - 1);
+                    statement.setLong(14, z); statement.setLong(15, z + scale - 1);
+                    changed[i] = statement.executeUpdate() > 0;
+                    if (changed[i]) written++;
+                }
+                if (transaction) connection.commit();
+                if (written > 0) { writeCommits.increment(); writes.add(written); }
+            } catch (SQLException | RuntimeException | Error failure) {
+                if (transaction) {
+                    try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
+                }
+                throw failure;
+            } finally {
+                if (transaction) connection.setAutoCommit(true);
+            }
+        } catch (SQLException failure) {
+            throw failure("save", failure);
+        }
+        var values = new ArrayList<AsyncLodRepository.BatchResult<Boolean>>(requests.size());
+        // Invalidations are ordering barriers and already queued behind this commit. A retired
+        // prediction may be durable briefly but cannot be returned, and its ordered delete wins.
+        for (int i = 0; i < requests.size(); i++)
+            values.add(AsyncLodRepository.BatchResult.success(changed[i] && requests.get(i).ticket.isValid()));
+        return values;
     }
 
     /** Saves fully real leaf data and retires overlapping predictions atomically. */
@@ -230,9 +335,10 @@ public final class TurboLodStore {
                         return false;
                     }
                     connection.commit();
+                    writeCommits.increment();
                     writes.increment();
                     return ticket.isValid();
-                } catch (SQLException | RuntimeException failure) {
+                } catch (SQLException | RuntimeException | Error failure) {
                     try { connection.rollback(); } catch (SQLException rollback) { failure.addSuppressed(rollback); }
                     throw failure;
                 } finally {
@@ -279,20 +385,12 @@ public final class TurboLodStore {
         return statement.executeUpdate();
     }
 
-    private boolean hasRealLod(Key key) throws SQLException {
-        long scale = 1L << (key.detail - 6), x = key.x * scale, z = key.z * scale;
-        PreparedStatement statement = database.prepareAndReuse(REAL_EXISTS);
-        statement.setString(1, key.world.toString());
-        statement.setLong(2, x); statement.setLong(3, x + scale - 1);
-        statement.setLong(4, z); statement.setLong(5, z + scale - 1);
-        try (ResultSet result = statement.executeQuery()) {
-            if (!result.next()) throw new SQLException("Missing historical LOD result");
-            return result.getInt(1) != 0;
-        }
-    }
-
     public Stats stats() {
         return new Stats(hits.sum(), misses.sum(), writes.sum(), invalidations.sum(), failures.sum());
+    }
+
+    public BatchStats batchStats() {
+        return new BatchStats(readRequests.sum(), readQueries.sum(), writeCommits.sum(), writes.sum());
     }
 
     private <T> CompletableFuture<T> task(String operation, SqlTask<T> task) {

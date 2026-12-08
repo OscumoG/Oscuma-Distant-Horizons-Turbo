@@ -1,37 +1,34 @@
-# Oscuma DH Turbo v0.2.8 — instalación y uso
+# Oscuma DH Turbo v0.2.9 — instalación y uso
 
-Esta versión corresponde a **Minecraft 26.3**, **Java 25** y **Distant Horizons 3.4.0**, protocolo 17. El cliente utiliza el mod original de DH. El nombre interno sigue siendo **DHSupport**, y se conservan la configuración, las claves de servidor/mundo y la base existente.
+Para **Folia 26.3, Java 25 y cliente Distant Horizons 3.4.0**. El plugin mantiene el nombre Bukkit `DHSupport`, la ruta de base de datos y los identificadores de mundos.
 
-**La v0.2.8 guarda los LODs generados en el mismo `data.sqlite`.** También solapa las lecturas de chunks existentes con concurrencia limitada y mantiene las solicitudes aceptadas esperando capacidad de generación, en vez de rechazarlas repetidamente cuando el límite adaptativo está ocupado.
+La actualización separa el muestreo y la compresión de las esperas de E/S, agrupa consultas y escrituras SQLite y añade preparación progresiva y anticipación por movimiento. Los resultados medidos y las condiciones exactas están en [performance-0.2.9.md](performance-0.2.9.md). Las cifras del servidor no equivalen al contador de chunks/s del cliente.
 
-## Actualizar desde v0.2.7 o una versión anterior
+## Actualizar
 
-1. Detén el servidor de forma limpia y conserva una copia del JAR anterior y de la carpeta completa `plugins/DHSupport`.
-2. Sustituye el JAR de DHSupport por `Oscuma-Distant-Horizons-Turbo-v0.2.8.jar`. Debe quedar **una sola implementación de DHSupport** en `plugins`.
-3. Conserva `config.yml`, `data.sqlite` y las claves existentes. Si usas un `database_path` personalizado, conserva ese archivo y su ruta. No borres la base para instalar esta versión.
-4. Integra los ajustes de abajo en el YAML existente, sin duplicar secciones `worlds`, y arranca el servidor.
-5. Comprueba que carga v0.2.8, conecta un cliente compatible y consulta `/dhs status`. La línea **Turbo SQLite** muestra lecturas reutilizadas, guardados y errores desde el arranque.
+1. Detén el servidor limpiamente y conserva una copia de `plugins/DHSupport` y de tu configuración. Un apagado limpio permite terminar las escrituras y cerrar SQLite.
+2. Sustituye el JAR de DHSupport por `Oscuma-Distant-Horizons-Turbo-v0.2.9.jar`. Deja una sola implementación de DHSupport en `plugins`.
+3. Conserva `data.sqlite` y la misma `database_path`. No cambies `server_key`, `level_key_prefix` ni los identificadores de los mundos. Si copias una base mientras el servidor sigue activo, la copia debe incluir un estado SQLite consistente con su WAL; evita borrar archivos laterales vivos.
+4. Aplica la configuración preparada o integra las opciones siguientes. El archivo preparado para OscumaCraft mantiene los radios por mundo y los ajustes previos de terreno.
+5. Inicia el servidor, verifica la versión en el registro y consulta `/dhs status`. Conecta un cliente compatible y comprueba que aumenten las lecturas reutilizadas y los guardados sin errores SQLite.
 
-La tabla adicional `turbo_lods` se crea automáticamente. No requiere una conversión manual del esquema ni elimina filas antiguas. Para una copia coherente, realiza el respaldo con el servidor detenido; los archivos WAL/SHM pueden formar parte del estado SQLite mientras está activo y no deben borrarse en uso.
+`/dhs reload` sirve para cambios de configuración; reemplazar el JAR requiere un stop/start limpio. Esta entrega no instala ni reinicia automáticamente el servidor de producción.
 
-La sustitución del JAR debe hacerse con un reinicio limpio. `/dhs reload` sirve para renovar ajustes/contextos de Turbo después de editar la configuración; no sustituye ese procedimiento de actualización del binario.
+## Perfil de rendimiento
 
-`OscumaTurboSmoke.jar` pertenece exclusivamente a servidores desechables de pruebas. No se instala en producción. Si la entrega incluye `SHA256SUMS`, verifica el JAR con `sha256sum` en Linux o `Get-FileHash -Algorithm SHA256` en PowerShell.
-
-## Ajustes principales
-
-La configuración distribuida mantiene Turbo desactivado globalmente. Este ejemplo lo activa en tres mundos y usa los valores de concurrencia de v0.2.8:
+Estos valores son los del archivo preparado; el JAR genérico conserva Turbo desactivado hasta que se active globalmente o por mundo.
 
 ```yaml
-database_path: "{datadir}/data.sqlite"
-generate_new_chunks: false
+client_lod_request_concurrency_limit: 64
+server_lod_request_concurrency_limit: 128
 
-turbo_enabled: false
-turbo_coarse_lods: true
+turbo_enabled: true
 turbo_workers: 16
-turbo_initial_workers: 4
-turbo_pending: 32
+turbo_initial_workers: 8
+turbo_pending: 128
 turbo_snapshot_concurrency: 4
+turbo_compression_preset: 1
+turbo_coarse_lods: true
 turbo_persist_lods: true
 
 turbo_load_guard: true
@@ -39,82 +36,74 @@ turbo_cpu_limit_percent: 90
 turbo_mspt_reduce: 40
 turbo_mspt_pause: 50
 
-turbo_vegetation: approximate
-turbo_structures: false
-
-worlds:
-  world:
-    turbo_enabled: true
-  world_nether:
-    turbo_enabled: true
-  world_the_end:
-    turbo_enabled: true
+turbo_prefetch_enabled: true
+turbo_prefetch_lookahead_seconds: 12
+turbo_prefetch_max_chunks: 64
+turbo_prefetch_interval_ticks: 20
 ```
 
-Usa los nombres reales de tus mundos. Mantén los radios, límites de solicitudes, permisos y demás ajustes ya elegidos. No cambies las claves de mundo/servidor para activar la persistencia.
+Los límites de solicitudes y `turbo_pending` son techos de trabajo concurrente; no fijan una tasa de chunks/s. La capacidad de generación comienza en ocho y se adapta al CPU, MSPT y retraso de los schedulers, hasta el máximo de trabajadores configurado. Los workers quedan libres mientras esperan SQLite, snapshots o un permiso de generación.
 
-| Ajuste | Qué controla |
+El preset de compresión admite 0–3 y usa XZ sin pérdida. El valor 1 reduce trabajo de compresión a cambio de un incremento moderado de bytes; 0 favorece aún más CPU sobre tamaño y 3 conserva la elección anterior. Cambiar el preset no modifica el terreno decodificado ni exige borrar LODs. Las mediciones de compresión aislada no son un multiplicador de generación total.
+
+La protección reduce admisión a partir de 40 MSPT y pausa trabajo nuevo a partir de 50 MSPT. El trabajo ya admitido puede terminar. La carga se obtiene del global y una muestra acotada de regiones con jugadores; un MSPT bajo por sí solo no demuestra que sobren núcleos de CPU. Mantén el guard activado durante la primera comparación en tu servidor.
+
+El límite del mundo vanilla sigue leyéndose en su scheduler propietario. Cuando un administrador ya usa límites fijos de DHS con `use_vanilla_world_border: false`, la nueva ruta evita ese salto de scheduler. El archivo preparado no cambia el tipo de límite para conseguir una cifra más alta.
+
+## Anticipación al moverse o volar
+
+La precarga automática observa desplazamientos de jugadores que usan DH y prepara un corredor pequeño por delante. Usa diferencias de posición, de modo que también detecta vehículos que desplazan al jugador mediante teleports sucesivos; ignora saltos grandes. La proyección usa 12 segundos de movimiento y se limita a 64 chunks hacia delante, con una distancia mínima próxima y algunas secciones laterales; el footprint completo puede extenderse más allá del punto proyectado.
+
+Las posiciones se leen en el scheduler de entidad correspondiente. Con jugadores conectados se admiten como máximo dos trabajos anticipados a la vez. En un servidor vacío, la preparación manual puede ocupar la capacidad adaptativa libre. Las peticiones pendientes de los jugadores detienen nuevas admisiones de fondo, y si un jugador pide una sección que ya se está preparando, comparte y promueve ese trabajo.
+
+La anticipación reduce cálculos futuros solo cuando acierta la zona que se va a solicitar. No modifica el presupuesto de CPU del cliente ni obliga a DH a dibujar secciones que todavía no ha pedido.
+
+## Preparar una zona progresivamente
+
+```text
+/dhs turbo pregen world 0 0 1024 progressive
+/dhs turbo status
+/dhs turbo stop
+/dhs turbo resume
+```
+
+En el primer comando:
+
+- `world` es el nombre real del mundo.
+- `0 0` son coordenadas centrales X/Z **en bloques**.
+- `1024` es el radio **en chunks**, con rango permitido 1–1024.
+- `progressive` prepara detalle 8, luego 7 y después 6. Puede sustituirse por `6`, `7` u `8` para preparar un solo nivel.
+
+La zona es cuadrada. Cada fase recorre primero las secciones próximas al centro. Una sección detalle 8 cubre 256×256 bloques y una detalle 6 cubre 64×64; ambas codifican 4096 columnas, por lo que el nivel grueso representa menos detalle por columna. El plan pasa a la fase siguiente cuando terminan las solicitudes de la fase anterior.
+
+Para un centro alineado y radio 1024, un plan completo visita 344064 secciones entre los tres niveles. Es un trabajo grande: el plan es un iterador y no asigna una lista de cientos de miles de tareas. La base crece con los LODs guardados. No se crean chunks jugables para predecir terreno ausente, ni se completan chunks parciales. Los datos reales existentes conservan prioridad.
+
+`/dhs turbo stop` detiene nuevas admisiones automáticas y manuales; las ya aceptadas pueden terminar y guardarse. `/dhs turbo resume` reactiva la anticipación por movimiento. Para reiniciar el plan de una zona, repite el comando `pregen`; los LODs ya guardados y válidos se reutilizan. El cursor del plan no se conserva al reiniciar o recargar, pero los datos SQLite sí.
+
+Usa **`/dhs turbo pregen`** para este flujo. El comando histórico `/dhs pregen` mantiene su comportamiento anterior.
+
+El cliente recibe niveles gruesos únicamente cuando solicita esas secciones. Preparar un nivel 8 no sustituye de forma forzada una solicitud de nivel 6 ni envía padres no solicitados. La política del cliente y su conversión/renderizado siguen determinando cuándo aparece el horizonte.
+
+## Datos guardados y actualización desde v0.2.8
+
+| Datos | Ubicación y reutilización |
 | --- | --- |
-| `turbo_persist_lods: true` | Guarda predicciones y secciones mixtas en SQLite; es el valor predeterminado y admite override por mundo. Los LODs totalmente reales se guardan incluso si desactivas este ajuste. |
-| `turbo_snapshot_concurrency: 4` | Máximo de capturas de chunks existentes en curso por sección admitida. Es global y se limita al rango 1–16. |
-| `turbo_workers: 16` | Techo de workers, limitado a 1–32. No significa que los dieciséis generen siempre a la vez. |
-| `turbo_initial_workers: 4` | Permisos iniciales de generación; el monitor los ajusta según la presión medida. |
-| `turbo_pending: 32` | Límite de trabajos aceptados por la cola Turbo; conserva deduplicación. |
+| LODs originales y secciones completamente reales | Tabla `lods` del mismo `data.sqlite`. |
+| Secciones predichas, mixtas y niveles gruesos | Tabla `turbo_lods`, con coordenadas, nivel, identidad del generador, estado de las fuentes, payload y timestamp. |
+| Caché RAM | Aceleración temporal; expulsar una entrada de RAM no elimina su copia SQLite. |
 
-Las lecturas usan chunks ya existentes con generación desactivada y capturan snapshots en sus regiones propietarias. El límite de cuatro lecturas evita lanzar de golpe todas las capturas de todos los workers.
+La tabla `turbo_lods`, ya utilizada por v0.2.8, no sustituye ni vacía la original; se crea automáticamente si todavía no existe. Las predicciones persistidas no caducan simplemente por el paso del tiempo o por reiniciar. Al cambiar realmente recursos, generador, ajustes, servidor o terreno, se rechaza la entrada obsoleta y se reconstruye cuando corresponda.
 
-Los antiguos ajustes `turbo_disk_cache`, `turbo_disk_cache_entries`, `turbo_disk_cache_mib` y `turbo_disk_cache_hours` ya no controlan el almacenamiento usado por esta versión. El directorio antiguo `turbo-cache` no se importa a SQLite ni se necesita como almacenamiento activo. No es necesario borrarlo para actualizar.
+La v0.2.9 incluye un alias de compatibilidad para el **JAR exacto v0.2.8 entregado**, SHA-256 `610ff60dd6a7759993cef4debdfc70dff66c175f17b44f3d9d3cd914a79a11e5`. Calcula la huella anterior con los mismos recursos y ajustes y la identidad conocida del código compatible. También reconoce las dos huellas anteriores que resultan de una plantilla vacía temporal de Minecraft 26.3, ausente en los recursos, que puede aparecer durante la generación real y desaparecer al reiniciar. Así puede reutilizar su trabajo sin aceptar filas de otro mundo, semilla, configuración, versión de servidor o procedencia. La lectura no recomprime ni cambia los timestamps. La identidad nueva excluye únicamente plantillas vacías temporales sin una fuente; los archivos de plantilla y los overrides en memoria no vacíos siguen comprobándose. Así evita que ese detalle temporal invalide trabajo nuevo al reiniciar. Otros builds antiguos pueden necesitar regeneración de predicciones; las filas reales históricas se conservan.
 
-La vegetación admite `off`, `approximate` y `replay`. La reproducción virtual usa aproximación cuando una característica necesita acceso no compatible al mundo real. `turbo_structures: true` habilita estructuras compatibles; las que requieren acceso no soportado se omiten. Estos ajustes pueden variar por mundo y cambian la identidad que se verifica al reutilizar predicciones.
+Lo que una versión anterior dejó únicamente en RAM no puede recuperarse del disco después de detenerla. No se importan los viejos archivos `.tdc`. Las secciones que vuelvan a solicitarse se calculan y quedan guardadas por la ruta actual.
 
-## Qué se conserva en data.sqlite
+SQLite conserva WAL, `synchronous=FULL` y confirmación antes de responder que un resultado nuevo quedó guardado. Se agrupan operaciones compatibles sin cruzar invalidaciones ni otras barreras de orden. Si una escritura falla, no se registra como guardado exitoso. El plan manual se detiene con un error; la anticipación automática registra el fallo y aplica un intervalo de espera a esa sección antes de volver a intentarlo.
 
-| Datos | Tabla | Comportamiento |
-| --- | --- | --- |
-| LODs originales y nuevos totalmente reales, detalle 6 | `lods` | Conservan la prioridad y el formato original de DHS. |
-| Predicciones y secciones mixtas, detalle 6 | `turbo_lods` | Se guardan con identidad de generación y procedencia de los chunks. |
-| Predicciones de detalle 7 y 8 | `turbo_lods` | La clave incluye el nivel de detalle para evitar colisiones entre escalas. |
+## Comprobar la mejora
 
-**Las filas persistidas no tienen caducidad por tiempo.** Reiniciar el servidor o expulsar una entrada de la caché RAM no elimina su resultado SQLite. La caché RAM sigue limitada a 256 secciones, 32 MiB y cinco minutos; sus límites no son los del archivo persistente.
+Mantén iguales la versión/configuración de DH, el preset de CPU del cliente, el radio, la posición, el mundo, los recursos y la carga de jugadores. Compara por separado una zona sin datos y una segunda visita con datos guardados. Cambiar de Minimum CPU a “I paid for the whole CPU” entre pasadas no permite atribuir el cambio al plugin.
 
-Antes de reutilizar una predicción se comprueban su identidad de generación y los estados actuales de sus chunks. Los cambios de terreno invalidan los datos afectados y sus ancestros de detalle grueso. Cuando aparece terreno real, este pasa a tener prioridad. Una predicción nunca reemplaza una fila histórica real con datos inferiores.
+`/dhs status` informa secciones/s del servidor, distribución por detalle, cola, admisión, medias de muestreo/codificación y operaciones SQLite. El contador del HUD del cliente también incorpora la política de solicitudes y el procesamiento del cliente, y pondera las secciones por su tamaño; no es la misma unidad.
 
-Un acierto válido reutiliza los bytes ya codificados y su timestamp, sin volver a muestrear ni comprimir el terreno. Un cambio de generador, materiales, recursos o configuración relevante impide reutilizar datos de otra identidad. Si un plugin modifica registros o plantillas en memoria sin un evento de recarga de recursos, recarga también los contextos de Turbo.
-
-Si no puede obtenerse una identidad fiable, el plugin avisa y mantiene esas predicciones en RAM; el terreno totalmente real se sigue guardando. SQLite usa WAL, sincronización `FULL`, espera de bloqueo de cinco segundos y cierre ordenado de su cola. Un error de escritura no se contabiliza como guardado correcto.
-
-Lo que la versión anterior solo conservaba en RAM no tiene un archivo del que recuperarse después de parar. Esas secciones se calculan cuando vuelven a solicitarse y, desde v0.2.8, quedan guardadas. Los LODs ya presentes en el `data.sqlite` original siguen disponibles.
-
-## Qué comprobar después de arrancar
-
-| Comprobación | Resultado esperado |
-| --- | --- |
-| `/dhs status` | Informa del límite de generación, presión y contadores Turbo SQLite; los contadores se reinician con el proceso. |
-| Primera solicitud sin datos guardados | Genera el LOD y termina su guardado antes de devolver el resultado persistente. |
-| Solicitud posterior o tras reinicio | Reutiliza SQLite si identidad y fuentes siguen siendo válidas. La cifra de reutilización Turbo cuenta `turbo_lods`, no las lecturas ordinarias de `lods`. |
-| Terreno distante sintético | Produce datos visuales sin crear chunks jugables para esa petición. |
-| Cambios de bloques o aparición de chunks reales | Invalidan predicciones afectadas y permiten una reconstrucción válida. |
-| Presión de ticks | Desde 40 MSPT reduce la admisión; desde 50 la pausa. Recupera un permiso cada tres muestras saludables. |
-
-La medición combina la región global con una muestra rotativa de regiones de jugadores. No mide todas las regiones simultáneamente. Una CPU o scheduler bajo presión también reduce el trabajo; una señal de monitor obsoleta pausa nuevas generaciones.
-
-Las tareas ya aceptadas esperan capacidad de forma cancelable en sus workers, sin bloquear ticks regionales ni hacer un bucle ocupado. Las lecturas válidas de datos guardados no necesitan un permiso de generación. La cola sigue siendo acotada, y una cola llena puede devolver una respuesta de reintento al cliente.
-
-## Verificación y límites de esta entrega
-
-Para v0.2.8 pasaron **nueve suites standalone**, incluidas **111 aserciones con SQLite real**. Además se ejecutó un servidor **Folia 26.3 en dos JVM consecutivas**, con el mismo mundo desechable y la misma base:
-
-- La primera ejecución guardó cinco secciones: un leaf sintético, detalles gruesos 7 y 8, un leaf mixto y uno totalmente real.
-- La segunda obtuvo cuatro aciertos en `turbo_lods` y uno en `lods`, con bytes, balizas y timestamps idénticos, sin nuevo muestreo ni escrituras para esas solicitudes sin cambios.
-- La invalidación del mixto forzó su reconstrucción persistente y conservó el dato real histórico.
-- Las peticiones sintéticas no crearon chunks jugables. Los chunks reales usados por las pruebas se prepararon expresamente como fixtures.
-
-Se conservaron los cambios de v0.2.7 de prioridad nativa Linux, tratamiento de estados protegidos/antiguos y manejo de límites/unidades del worldborder.
-
-**No se ejecutó un cliente gráfico DH 3.4 para esta entrega ni se midió la velocidad de producción.** Los resultados previos de CI, cliente y Canvas son históricos; no se atribuyen automáticamente a v0.2.8. Las pruebas actuales demuestran persistencia y reutilización tras reinicio, no un multiplicador garantizado de velocidad. Consulta el [README](../README.md), las [pruebas SQLite](../src/standaloneTest/java/oscuma/dhturbo/TurboSqlitePersistenceTest.java) y la [prueba de dos procesos](../src/smokeTest/java/oscuma/dhturbo/smoke/TurboSqliteSmoke.java).
-
-Los entornos con `NoiseBasedChunkGenerator` compatible pueden usar la predicción, incluidos mundos de datapacks. Los generadores Bukkit personalizados quedan fuera de su alcance. Las aproximaciones visuales no certifican que todos los plugins de generación o forks produzcan después exactamente el mismo terreno.
-
-## Volver a la versión anterior
-
-Detén el servidor, restaura el JAR previo y arranca conservando las claves y la carpeta de DHSupport. La tabla original `lods` sigue presente y las versiones anteriores pueden utilizar sus filas; esas versiones no aprovecharán la tabla adicional `turbo_lods`. Conserva el respaldo completo realizado antes de actualizar. No necesitas borrar `data.sqlite` para volver atrás.
+Revisa `/dhs turbo status` para saber si el fondo trabaja, espera peticiones de jugadores, está detenido o encontró un error. Los detalles de las pruebas ejecutadas, los resultados de rendimiento y lo aún no medido están en [el informe de v0.2.9](performance-0.2.9.md).

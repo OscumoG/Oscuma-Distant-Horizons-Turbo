@@ -25,11 +25,14 @@ import no.jckf.dhsupport.core.world.WorldInterface;
 import org.tukaani.xz.LZMA2Options;
 import org.tukaani.xz.XZ;
 import org.tukaani.xz.XZOutputStream;
+import org.tukaani.xz.ArrayCache;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.List;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
  * @see FullDataSourceV2DTO
@@ -57,6 +60,17 @@ public class Lod extends DataObject
     protected List<List<DataPoint>> columns;
 
     protected List<Beacon> beacons;
+
+    // Legacy generation retains preset 3. Turbo can select a faster lossless preset per LOD.
+    protected int compressionPreset = 3;
+    private static final ThreadLocal<BoundedArrayCache> COMPRESSION_ARRAYS=ThreadLocal.withInitial(BoundedArrayCache::new);
+    private static final AtomicReferenceArray<byte[]> GENERATION_STEPS_BY_PRESET=new AtomicReferenceArray<>(10);
+    private static final AtomicReferenceArray<byte[]> WORLD_TYPES_BY_PRESET=new AtomicReferenceArray<>(10);
+
+    public Lod setCompressionPreset(int preset) {
+        if(preset<0||preset>9)throw new IllegalArgumentException("Invalid XZ preset");
+        compressionPreset=preset;return this;
+    }
 
     public Lod(WorldInterface worldInterface, SectionPosition position, List<IdMapping> idMappings, List<List<DataPoint>> columns, List<Beacon> beacons)
     {
@@ -95,14 +109,15 @@ public class Lod extends DataObject
 
     protected void encodeColumnGenerationStep(Encoder encoder)
     {
-        byte[] compressed = Lod.compressedGenerationStep;
+        byte[] compressed = GENERATION_STEPS_BY_PRESET.get(compressionPreset);
 
         if (compressed == null) {
             byte[] bytesToCompress = new byte[Lod.width * Lod.width];
             Arrays.fill(bytesToCompress, (byte) GenerationStep.LIGHT.value);
 
             compressed = this.compress(bytesToCompress);
-            Lod.compressedGenerationStep = compressed;
+            GENERATION_STEPS_BY_PRESET.compareAndSet(compressionPreset,null,compressed);
+            if(compressionPreset==3)Lod.compressedGenerationStep=compressed;
         }
 
         encoder.writeInt(compressed.length);
@@ -111,13 +126,14 @@ public class Lod extends DataObject
 
     protected void encodeWorldCompressionType(Encoder encoder)
     {
-        byte[] compressed = Lod.compressedWorldCompressionType;
+        byte[] compressed = WORLD_TYPES_BY_PRESET.get(compressionPreset);
 
         if (compressed == null) {
             byte[] bytesToCompress = new byte[Lod.width * Lod.width]; // All zeroes means WorldCompressionType.STRICT
 
             compressed = this.compress(bytesToCompress);
-            Lod.compressedWorldCompressionType = compressed;
+            WORLD_TYPES_BY_PRESET.compareAndSet(compressionPreset,null,compressed);
+            if(compressionPreset==3)Lod.compressedWorldCompressionType=compressed;
         }
 
         encoder.writeInt(compressed.length);
@@ -169,10 +185,16 @@ public class Lod extends DataObject
 
     protected byte[] compress(byte[] uncompressedData)
     {
+        return compressXz(uncompressedData,compressionPreset);
+    }
+
+    /** Lossless XZ/CRC64 wire encoding, with at most 4 MiB of reusable scratch arrays per calling worker. */
+    public static byte[] compressXz(byte[] uncompressedData,int preset)
+    {
         ByteArrayOutputStream compressedStream = new ByteArrayOutputStream();
 
         try {
-            LZMA2Options options = new LZMA2Options(3);
+            LZMA2Options options = new LZMA2Options(preset);
 
             int dictSize = LZMA2Options.DICT_SIZE_MIN;
 
@@ -182,7 +204,7 @@ public class Lod extends DataObject
 
             options.setDictSize(dictSize);
 
-            try (OutputStream compressorStream = new XZOutputStream(compressedStream, options, XZ.CHECK_CRC64)) {
+            try (OutputStream compressorStream = new XZOutputStream(compressedStream, options, XZ.CHECK_CRC64,COMPRESSION_ARRAYS.get())) {
                 compressorStream.write(uncompressedData);
             }
         } catch (Exception exception) {
@@ -190,6 +212,40 @@ public class Lod extends DataObject
         }
 
         return compressedStream.toByteArray();
+    }
+
+    /** XZ streams never escape their calling worker; no shared cache lock or unbounded retained dictionaries. */
+    private static final class BoundedArrayCache extends ArrayCache {
+        private static final long MAX_BYTES=4L*1024*1024;
+        private final ArrayDeque<Object> arrays=new ArrayDeque<>();
+        private long bytes;
+        @Override public byte[] getByteArray(int size,boolean zero){
+            for(var iterator=arrays.iterator();iterator.hasNext();){
+                Object value=iterator.next();
+                if(value instanceof byte[] array&&array.length==size){
+                    iterator.remove();bytes-=size;if(zero)Arrays.fill(array,(byte)0);return array;
+                }
+            }
+            return new byte[size];
+        }
+        @Override public int[] getIntArray(int size,boolean zero){
+            for(var iterator=arrays.iterator();iterator.hasNext();){
+                Object value=iterator.next();
+                if(value instanceof int[] array&&array.length==size){
+                    iterator.remove();bytes-=4L*size;if(zero)Arrays.fill(array,0);return array;
+                }
+            }
+            return new int[size];
+        }
+        @Override public void putArray(byte[] array){put(array,array.length);}
+        @Override public void putArray(int[] array){put(array,4L*array.length);}
+        private void put(Object array,long weight){
+            if(weight>MAX_BYTES)return;
+            while(!arrays.isEmpty()&&(arrays.size()>=16||bytes+weight>MAX_BYTES)){
+                Object oldest=arrays.removeFirst();bytes-=oldest instanceof byte[] b?b.length:4L*((int[])oldest).length;
+            }
+            arrays.addLast(array);bytes+=weight;
+        }
     }
 
     public List<Beacon> getBeacons()

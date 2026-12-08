@@ -28,6 +28,8 @@ public final class TurboSqliteSmoke {
         require(dh.getWorldInterface(world.getUID()).getConfig().getBool("turbo_persist_lods",true),"Persistence disabled");
         var proof=world.getWorldFolder().toPath().getParent().resolve("sqlite-probe.properties");
         var expected=new Properties();
+        boolean fingerprint=Boolean.getBoolean("oscuma.turbo.fingerprint_fixture")&&"write".equals(phase);
+        if(fingerprint)TurboFingerprintSmoke.capture((TurboSmokePlugin)owner,dh,world,"before_fixture");
         if("read".equals(phase))try(var input=Files.newInputStream(proof)){expected.load(input);}
         else {
             // Generation here is only test-fixture setup; LOD requests must not generate playable chunks.
@@ -38,6 +40,7 @@ public final class TurboSqliteSmoke {
             // Let every fixture's invalidation reach SQLite before the first measured request.
             dh.getLodRepository().submitDatabaseTask(()->true).get(20,TimeUnit.SECONDS);
         }
+        if(fingerprint)TurboFingerprintSmoke.capture((TurboSmokePlugin)owner,dh,world,"after_fixture");
         int mixedMask=sourceMask(world,8000,-8000);
         require(mixedMask>0&&mixedMask<0xffff,"Mixed fixture did not contain both real and predicted chunks");
         require(sourceMask(world,9000,-9000)==0xffff,"Real fixture is incomplete");

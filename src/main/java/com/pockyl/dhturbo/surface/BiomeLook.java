@@ -12,7 +12,6 @@ import net.minecraft.world.level.block.state.BlockState;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * How a biome looks from afar: its top block, the floor under water and its trees.
@@ -24,7 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * @param treeCoverage share of the ground under canopy, 0 for treeless biomes
  */
 public record BiomeLook(BlockState top, BlockState underwater, @Nullable Tree tree, double treeCoverage) {
-    private static final Map<Holder<Biome>, BiomeLook> CACHE = java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final ThreadLocal<Map<Holder<Biome>, BiomeLook>> CACHE = ThreadLocal.withInitial(java.util.WeakHashMap::new);
 
     /** Silhouette of a crown, see {@link FakeTrees#crown}. */
     public enum Shape {
@@ -62,7 +61,9 @@ public record BiomeLook(BlockState top, BlockState underwater, @Nullable Tree tr
     private static final Tree MANGROVE = Tree.of(Blocks.MANGROVE_LEAVES, Blocks.MANGROVE_LOG, 7, 12, 3.5, Shape.DOME);
 
     public static BiomeLook of(Holder<Biome> biome) {
-        return CACHE.computeIfAbsent(biome, BiomeLook::create);
+        var cache=CACHE.get();
+        if(cache.size()>=4096)cache.clear();
+        return cache.computeIfAbsent(biome, BiomeLook::create);
     }
 
     private static BiomeLook create(Holder<Biome> biome) {

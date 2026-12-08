@@ -23,6 +23,8 @@ import java.time.Duration;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
+import static oscuma.dhturbo.TurboMetrics.Phase.*;
 
 /** Experimental service: every request loads only confirmed GENERATED chunks; all other work is pure noise. */
 public final class TurboSectionService implements AutoCloseable {
@@ -39,21 +41,25 @@ public final class TurboSectionService implements AutoCloseable {
                            Map<String,String> materialMap, java.util.concurrent.atomic.AtomicReference<TurboSurfaceEngine> engine,
                            TurboCacheFingerprint.Snapshot fingerprint,java.util.concurrent.atomic.AtomicBoolean cacheFailed) {}
     private record Snapshot(int x,int z,ChunkSnapshot chunk) {}
+    private record CacheIdentity(String current,String compatibleV028,String compatibleV028Alternate){}
     private final DhSupport dh;
     private final Map<UUID,Context> worlds=new ConcurrentHashMap<>();
     private final SectionWorkQueue<Key,LodModel> queue;
     private final TurboLoadGate loadGate;
     private final TurboLodStore persistent;
     private final Map<TurboLodStore.Ticket, Context> leases=new ConcurrentHashMap<>();
-    private final int snapshotConcurrency;
+    private final Map<TurboLodStore.Ticket,CompletableFuture<TurboLoadGate.Permit>> admissions=new ConcurrentHashMap<>();
+    private final int snapshotConcurrency,compressionPreset;
+    private final TurboMetrics metrics=new TurboMetrics();
     private volatile boolean closed;
     public TurboSectionService(DhSupport dh,int workers,int pending){
         this.dh=dh;
         this.persistent=dh.getTurboLodStore();
+        compressionPreset=Math.clamp(dh.getConfig().getInt("turbo_compression_preset",1),0,3);
         snapshotConcurrency=Math.clamp(dh.getConfig().getInt("turbo_snapshot_concurrency",4),1,16);
         int msptLimit=Math.clamp(dh.getConfig().getInt("turbo_mspt_reduce",40),1,1000);
         int msptPause=Math.max(msptLimit,Math.clamp(dh.getConfig().getInt("turbo_mspt_pause",50),1,1000));
-        int initial=Math.clamp(dh.getConfig().getInt("turbo_initial_workers",4),1,workers);
+        int initial=Math.clamp(dh.getConfig().getInt("turbo_initial_workers",8),1,workers);
         this.loadGate=new TurboLoadGate(workers,initial,dh.getConfig().getBool("turbo_load_guard",true),Math.clamp(dh.getConfig().getInt("turbo_cpu_limit_percent",90),0,100),msptLimit,msptPause,System.nanoTime());
         queue=new SectionWorkQueue<>(workers,pending,256,32L*1024*1024,Duration.ofMinutes(5),m->(long)m.getData().length+m.getBeacons().length);
     }
@@ -92,6 +98,7 @@ public final class TurboSectionService implements AutoCloseable {
     public void unregister(UUID id){
         Context previous=worlds.remove(id);queue.invalidateMatching(k->k.world().equals(id));
         if(previous!=null)leases.forEach((ticket,context)->{if(context==previous)ticket.close();});
+        cancelObsoleteAdmissions();
         // Unloading is not a terrain change: keep durable rows for the next registration/process.
     }
     public void invalidate(UUID id,int blockX,int blockZ){
@@ -106,6 +113,7 @@ public final class TurboSectionService implements AutoCloseable {
             dh.getLogger().log(java.util.logging.Level.SEVERE,"Could not invalidate stored Turbo terrain",error);
             return null;
         });
+        cancelObsoleteAdmissions();
     }
     /** Existing full loads also replace prior predictions, without cancelling their own snapshot reads. */
     public boolean onCompletedChunkLoaded(UUID id,int blockX,int blockZ){
@@ -125,6 +133,7 @@ public final class TurboSectionService implements AutoCloseable {
             dh.getLogger().log(java.util.logging.Level.SEVERE,"Could not retire a stored Turbo prediction",error);
             return null;
         });
+        cancelObsoleteAdmissions();
         return refresh;
     }
 
@@ -143,8 +152,24 @@ public final class TurboSectionService implements AutoCloseable {
         int detail=position.getDetailLevel();
         if(detail<6||detail>8)return CompletableFuture.failedFuture(new SplitRequired("Unsupported LOD detail"));
         Key key=new Key(id,detail,position.getX(),position.getZ());
-        return queue.submit(key,()->build(key));
+        return requestKey(key,false);
     }
+    public CompletableFuture<LodModel> requestBackground(UUID id,SectionPosition position){
+        int detail=position.getDetailLevel();
+        if(detail<6||detail>8)return CompletableFuture.failedFuture(new SplitRequired("Unsupported LOD detail"));
+        var key=new Key(id,detail,position.getX(),position.getZ());
+        if(detail!=6)return requestKey(key,true);
+        return dh.getLodRepository().loadLodAsync(id,key.x(),key.z()).thenCompose(existing->
+                existing!=null?CompletableFuture.completedFuture(existing):requestKey(key,true));
+    }
+    private CompletableFuture<LodModel> requestKey(Key key,boolean background){
+        metrics.request(key.detail(),background);
+        return metrics.time(REQUEST,()->queue.submitAsync(key,()->build(key),background))
+                .thenApply(model->{metrics.delivered(model.getData().length);return model;});
+    }
+    public boolean isAvailable(UUID id){return !closed&&worlds.containsKey(id);}
+    public SectionWorkQueue.Stats queueStats(){return queue.stats();}
+    public TurboMetrics.Stats metrics(){return metrics.stats();}
     public void observePressure(long now,double cpu,double delay){loadGate.observe(now,cpu,delay);}
     public void observePressure(long now,double cpu,double delay,double mspt,int sampledPlayers){loadGate.observe(now,cpu,delay,mspt,sampledPlayers);}
     public TurboLoadGate.Status loadStatus(){return loadGate.status();}
@@ -160,193 +185,182 @@ public final class TurboSectionService implements AutoCloseable {
         Context c=worlds.get(id);var engine=c==null?null:c.engine().get();
         return engine==null?new TurboStructures.Stats(0,0,0,0,Set.of()):engine.structureStats();
     }
-    private LodModel build(Key key){
+    private CompletableFuture<LodModel> build(Key key){
         Context context=worlds.get(key.world());
-        if(closed||context==null)throw new CancellationException("Turbo world is unavailable");
-        if(dh.isPaused())throw new RejectedExecutionException("DHS paused");
-        if(!(dh.getWorldInterface(key.world()) instanceof BukkitWorldInterface root))throw new CancellationException("World unloaded");
+        if(closed||context==null)return CompletableFuture.failedFuture(new CancellationException("Turbo world is unavailable"));
+        if(dh.isPaused())return CompletableFuture.failedFuture(new RejectedExecutionException("DHS paused"));
+        if(!(dh.getWorldInterface(key.world()) instanceof BukkitWorldInterface root))
+            return CompletableFuture.failedFuture(new CancellationException("World unloaded"));
         TurboLodStore.Ticket ticket=persistent.begin(key.world(),key.detail(),key.x(),key.z());
         leases.put(ticket,context);
-        try(ticket){
-            current(context,key,ticket);
-            return key.detail()>6?buildCoarse(key,context,root,ticket):buildLeaf(key,context,root,ticket);
-        }finally{leases.remove(ticket);}
+        CompletableFuture<LodModel> future;
+        try{current(context,key,ticket);future=key.detail()>6?buildCoarse(key,context,root,ticket):buildLeaf(key,context,root,ticket);}
+        catch(Throwable error){future=CompletableFuture.failedFuture(error);}
+        return future.whenComplete((model,error)->{ticket.close();leases.remove(ticket);});
     }
-
-    private LodModel buildLeaf(Key key,Context context,BukkitWorldInterface root,TurboLodStore.Ticket ticket){
+    private <T> CompletableFuture<T> io(TurboMetrics.Phase phase,Supplier<CompletableFuture<T>> action){
+        return metrics.time(phase,()->action.get().orTimeout(20,TimeUnit.SECONDS));
+    }
+    private <T> CompletableFuture<T> admitted(Key key,Context context,TurboLodStore.Ticket ticket,Supplier<CompletableFuture<T>> work){
+        var waiting=metrics.time(ADMISSION,()->loadGate.acquireAsync(()->queue.isBackground(key)));
+        admissions.put(ticket,waiting);
+        if(!ticket.isValid())waiting.cancel(false);
+        return waiting.whenComplete((permit,error)->admissions.remove(ticket,waiting)).thenCompose(permit->{
+            try{current(context,key,ticket);return work.get().whenComplete((value,error)->permit.close());}
+            catch(Throwable error){permit.close();return CompletableFuture.failedFuture(error);}
+        });
+    }
+    private void cancelObsoleteAdmissions(){
+        admissions.forEach((ticket,waiting)->{if(!ticket.isValid())waiting.cancel(false);});
+    }
+    private CompletableFuture<LodModel> buildLeaf(Key key,Context context,BukkitWorldInterface root,TurboLodStore.Ticket ticket){
         int minX=Math.multiplyExact(key.x(),64),minZ=Math.multiplyExact(key.z(),64);
-        boolean inside=await(dh.getScheduler().runOnMainThread(()->root.isInsideWorldBorder(minX,minZ,64)));
-        if(!inside)throw new OutsideWorldBorder();
         int cx0=Math.floorDiv(minX,16),cz0=Math.floorDiv(minZ,16);
-        var states=await(AsyncBatch.map(16,16,i->chunkState(context.world(),cx0+i/4,cz0+i%4)));
-        int realMask=0;
-        for(int i=0;i<states.size();i++){
-            if(states.get(i)==ChunkGenerationState.GENERATED)realMask|=1<<i;
-        }
-        // Classify before any real loads so our own snapshot reads do not invalidate this job.
-        queue.recordSources(key,realMask);persistent.recordSources(ticket,realMask);
-        for(var state:states)TurboChunkPolicy.requireSupported(state);
-        String identity=identity(context);
-        if(identity!=null){
-            var cached=await(persistent.load(ticket,identity));
-            if(cached!=null){
-                checkSourceMask(context,key,realMask);
-                current(context,key,ticket);
-                return cached.model().setTurboTransient(true).setTurboFullyReal(realMask==0xffff);
-            }
-        }
-
-        // A persisted hit needs neither a generation permit nor snapshots/noise/compression.
-        acquire();
-        try{
-            current(context,key,ticket);
-            var view=(BukkitWorldInterface)root.newInstance();
-            var snapshots=await(AsyncBatch.map(16,snapshotConcurrency,
-                    i->readAsync(context,cx0+i/4,cz0+i%4,states.get(i)))).toArray(Snapshot[]::new);
-            view.installTurboSnapshots(key.x(),key.z(),Arrays.stream(snapshots).map(Snapshot::chunk).toArray(ChunkSnapshot[]::new));
-            SectionPosition pos=new SectionPosition();pos.setDetailLevel(6);pos.setX(key.x());pos.setZ(key.z());
-            Lod lod;
-            if(realMask==0xffff){
-                var builder=dh.getBuilder(view,pos);
-                if(builder==null)throw new IllegalStateException("Unknown DHS builder");
-                lod=builder.generate();
-            }else{
-                var results=new HybridLodBuilder.ChunkResult[16];
-                for(int i=0;i<16;i++)results[i]=snapshots[i].chunk()==null?new HybridLodBuilder.Absent():present(view,snapshots[i],context.minY(),context.maxY());
-                lod=new HybridLodBuilder().build(view,pos,context.maxY()-context.minY(),
-                        (x,z)->results[(x-cx0)*4+z-cz0],engine(context));
-            }
-            Encoder data=new Encoder(8192);lod.encode(data);
-            Encoder beacons=new Encoder(16+lod.getBeacons().size()*16);beacons.writeCollection(lod.getBeacons());
-            checkSnapshotSources(context,key,snapshots);
-            current(context,key,ticket);
-            LodModel model=LodModel.create().setTurboTransient(true).setTurboFullyReal(realMask==0xffff)
-                    .setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
-                    .setTimestamp((int)(System.currentTimeMillis()/1000)).setData(data.toByteArray()).setBeacons(beacons.toByteArray());
-            boolean saved=true;
-            if(realMask==0xffff){
-                saved=await(persistent.saveReal(ticket,model));
-            }else if(identity!=null){
-                saved=await(persistent.save(ticket,new TurboLodStore.Entry(model,identity,realMask)));
-            }
-            current(context,key,ticket);
-            if(!saved){
-                // A concurrent authoritative row wins; never overwrite it with a prediction.
-                var historical=await(dh.getLodRepository().loadLodAsync(key.world(),key.x(),key.z()));
-                if(historical!=null)return historical;
-                throw new CancellationException("Turbo persistence changed during generation");
-            }
-            dh.getGenerationTracker().ping();
-            return model;
-        }finally{loadGate.release();}
+        return border(root,minX,minZ,64,false)
+            .thenCompose(inside->{if(!inside)throw new OutsideWorldBorder();return io(SOURCES,()->
+                AsyncBatch.map(16,16,i->chunkState(context.world(),cx0+i/4,cz0+i%4)));})
+            .thenCompose(states->{
+                int mask=0;
+                for(int i=0;i<states.size();i++){TurboChunkPolicy.requireSupported(states.get(i));if(states.get(i)==ChunkGenerationState.GENERATED)mask|=1<<i;}
+                final int realMask=mask;
+                queue.recordSources(key,realMask);persistent.recordSources(ticket,realMask);
+                return queue.compute(key,()->identity(context)).thenCompose(identity->{
+                    CompletableFuture<TurboLodStore.Entry> stored=identity==null?CompletableFuture.completedFuture(null):
+                        io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate()));
+                    return stored.thenCompose(cached->{
+                        if(cached!=null)return checkSourceMask(context,key,realMask).thenApply(ignored->{
+                            current(context,key,ticket);metrics.sqliteHit();
+                            return cached.model().setTurboTransient(true).setTurboFullyReal(realMask==0xffff);
+                        });
+                        return admitted(key,context,ticket,()->io(SNAPSHOTS,()->AsyncBatch.map(16,snapshotConcurrency,
+                                    i->readAsync(context,cx0+i/4,cz0+i%4,states.get(i))))
+                                .thenCompose(values->queue.compute(key,()->{
+                                    current(context,key,ticket);
+                                    var snapshots=values.toArray(Snapshot[]::new);
+                                    var view=(BukkitWorldInterface)root.newInstance();
+                                    view.installTurboSnapshots(key.x(),key.z(),Arrays.stream(snapshots).map(Snapshot::chunk).toArray(ChunkSnapshot[]::new));
+                                    var position=position(key);
+                                    Lod lod=metrics.measure(SAMPLE,()->{
+                                        if(realMask==0xffff){
+                                            var builder=dh.getBuilder(view,position);
+                                            if(builder==null)throw new IllegalStateException("Unknown DHS builder");
+                                            return builder.generate().setCompressionPreset(compressionPreset);
+                                        }
+                                        var sources=new HybridLodBuilder.ChunkResult[16];
+                                        for(int i=0;i<16;i++)sources[i]=snapshots[i].chunk()==null?new HybridLodBuilder.Absent():present(view,snapshots[i],context.minY(),context.maxY());
+                                        return new HybridLodBuilder(compressionPreset).build(view,position,context.maxY()-context.minY(),
+                                            (x,z)->sources[(x-cx0)*4+z-cz0],engine(context));
+                                    });
+                                    return metrics.measure(ENCODE,()->encode(key,lod,realMask==0xffff));
+                                })))
+                            // Release generation capacity before asynchronous provenance checks and COMMIT.
+                            .thenCompose(model->checkSourceMask(context,key,realMask).thenCompose(ignored->{
+                                current(context,key,ticket);
+                                CompletableFuture<Boolean> saved=realMask==0xffff?io(DATABASE_WRITE,()->persistent.saveReal(ticket,model)):
+                                    identity!=null?io(DATABASE_WRITE,()->persistent.save(ticket,new TurboLodStore.Entry(model,identity.current(),realMask))):CompletableFuture.completedFuture(true);
+                                return saved.thenCompose(ok->{
+                                    current(context,key,ticket);
+                                    if(ok){metrics.generated();dh.getGenerationTracker().ping();return CompletableFuture.completedFuture(model);}
+                                    return dh.getLodRepository().loadLodAsync(key.world(),key.x(),key.z()).thenApply(historical->{
+                                        if(historical==null)throw new CancellationException("Turbo persistence changed during generation");
+                                        return historical;
+                                    });
+                                });
+                            }));
+                    });
+                });
+            });
+    }
+    private static SectionPosition position(Key key){var p=new SectionPosition();p.setDetailLevel(key.detail());p.setX(key.x());p.setZ(key.z());return p;}
+    /** Configured bounds are plain concurrent configuration, with no Bukkit/world access. */
+    private CompletableFuture<Boolean> border(BukkitWorldInterface root,int x,int z,int width,boolean whole){
+        return io(BORDER,()->{
+            var config=root.getConfig();
+            if(!config.getBool(DhsConfig.USE_VANILLA_WORLD_BORDER,true))
+                return CompletableFuture.completedFuture(TurboWorldBorder.allows(config.getInt(DhsConfig.BORDER_CENTER_X),
+                    config.getInt(DhsConfig.BORDER_CENTER_Z),config.getInt(DhsConfig.BORDER_RADIUS),x,z,width,whole));
+            return dh.getScheduler().runOnMainThread(()->TurboWorldBorder.allows(root.getWorldBorderX(),
+                root.getWorldBorderZ(),root.getWorldBorderRadius(),x,z,width,whole));
+        });
+    }
+    private LodModel encode(Key key,Lod lod,boolean real){
+        Encoder data=new Encoder(8192);lod.encode(data);
+        Encoder beacons=new Encoder(16+lod.getBeacons().size()*16);beacons.writeCollection(lod.getBeacons());
+        return LodModel.create().setTurboTransient(true).setTurboFullyReal(real).setDetailLevel(key.detail())
+            .setWorldId(key.world()).setX(key.x()).setZ(key.z()).setVersion(LodModel.VERSION)
+            .setTimestamp((int)(System.currentTimeMillis()/1000)).setData(data.toByteArray()).setBeacons(beacons.toByteArray());
     }
 
-    private String identity(Context context){
+    private CacheIdentity identity(Context context){
         if(context.fingerprint()==null||context.cacheFailed().get())return null;
-        try{return context.fingerprint().compute();}
+        try{return new CacheIdentity(context.fingerprint().compute(),context.fingerprint().compatibleV028(),context.fingerprint().compatibleV028Alternate());}
         catch(IOException failure){
             if(context.cacheFailed().compareAndSet(false,true))
                 dh.warning("Turbo SQLite predictions unavailable for "+context.world().getName()+": "+failure.getMessage()+"; real terrain is still saved");
             return null;
         }
     }
-    private void acquire(){
-        try{loadGate.acquireInterruptibly();}
-        catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw new CancellationException("Turbo admission interrupted");}
-    }
     private void current(Context context,Key key,TurboLodStore.Ticket ticket){
         if(closed||worlds.get(key.world())!=context||!ticket.isValid())throw new CancellationException("Turbo section changed or world unloaded");
     }
-    private void checkSourceMask(Context context,Key key,int mask){
+    private CompletableFuture<Void> checkSourceMask(Context context,Key key,int mask){
         int cx0=key.x()*4,cz0=key.z()*4;
-        var states=await(AsyncBatch.map(16,16,i->chunkState(context.world(),cx0+i/4,cz0+i%4)));
-        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
-        for(int i=0;i<states.size();i++){
-            TurboChunkPolicy.requireSupported(states.get(i));
-            if(!TurboChunkPolicy.matchesSnapshot(states.get(i),(mask&(1<<i))!=0))
-                throw new CancellationException("Stored Turbo source changed");
-        }
-    }
-    private boolean checkSnapshotSources(Context context,Key key,Snapshot[] snapshots){
-        var recheck=new ArrayList<CompletableFuture<ChunkGenerationState>>(snapshots.length);
-        for(var snapshot:snapshots)
-            recheck.add(chunkState(context.world(),snapshot.x(),snapshot.z()));
-        await(CompletableFuture.allOf(recheck.toArray(CompletableFuture[]::new)));
-        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
-        boolean absent=true;
-        for(int i=0;i<snapshots.length;i++){
-            var state=recheck.get(i).join();
-            TurboChunkPolicy.requireSupported(state);
-            if(!TurboChunkPolicy.matchesSnapshot(state,snapshots[i].chunk()!=null))
-                throw new CancellationException("Chunk generation state changed");
-            absent&=TurboChunkPolicy.diskEligible(state);
-        }
-        return absent;
+        return io(SOURCES,()->AsyncBatch.map(16,16,i->chunkState(context.world(),cx0+i/4,cz0+i%4))).thenAccept(states->{
+            if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+            for(int i=0;i<states.size();i++){
+                TurboChunkPolicy.requireSupported(states.get(i));
+                if(!TurboChunkPolicy.matchesSnapshot(states.get(i),(mask&(1<<i))!=0))throw new CancellationException("Stored Turbo source changed");
+            }
+        });
     }
 
-    /** Coarse rows have their own detail coordinate key and never replace existing real leaf data. */
-    private LodModel buildCoarse(Key key,Context context,BukkitWorldInterface root,TurboLodStore.Ticket ticket){
-        if(!root.getConfig().getBool("turbo_coarse_lods",true)
-                ||context.vegetation()==TurboVegetation.Mode.REPLAY||context.templates()!=null)
+    /** Only requested coarse sections are delivered. No unsolicited parent replaces client requests. */
+    private CompletableFuture<LodModel> buildCoarse(Key key,Context context,BukkitWorldInterface root,TurboLodStore.Ticket ticket){
+        if(!root.getConfig().getBool("turbo_coarse_lods",true)||context.vegetation()==TurboVegetation.Mode.REPLAY||context.templates()!=null)
             throw new SplitRequired("Exact feature replay or coarse setting requires child sections");
-        int width=1<<key.detail(), spacing=width/64;
+        int width=1<<key.detail(),spacing=width/64;
         long bx=(long)key.x()*width,bz=(long)key.z()*width;
         if(bx < -30_000_000L||bz < -30_000_000L||bx+width>30_000_000L||bz+width>30_000_000L)
             throw new SplitRequired("Coarse section crosses Minecraft bounds");
         int minX=(int)bx,minZ=(int)bz;
-        boolean inside=await(dh.getScheduler().runOnMainThread(()->{
-            Integer cx=root.getWorldBorderX(),cz=root.getWorldBorderZ(),radius=root.getWorldBorderRadius();
-            return cx==null||cz==null||radius==null||
-                (bx>=(long)cx-radius&&bz>=(long)cz-radius&&bx+width-1<=(long)cx+radius&&bz+width-1<=(long)cz+radius);
-        }));
-        if(!inside)throw new SplitRequired("Coarse section crosses the world border");
-        queue.recordSources(key,0);persistent.recordSources(ticket,0);
-        checkCoarseSources(key,context,minX,minZ,width);
-        String identity=identity(context);
-        if(identity!=null){
-            var cached=await(persistent.load(ticket,identity));
-            if(cached!=null){
-                checkCoarseSources(key,context,minX,minZ,width);
-                current(context,key,ticket);
-                return cached.model().setTurboTransient(true);
-            }
-        }
-        acquire();
-        try{
-            current(context,key,ticket);
-            var view=(BukkitWorldInterface)root.newInstance();
-            SectionPosition pos=new SectionPosition();pos.setDetailLevel(key.detail());pos.setX(key.x());pos.setZ(key.z());
-            var lod=new HybridLodBuilder().buildPredicted(view,pos,context.maxY()-context.minY(),
-                engine(context).sampleCoarse(minX,minZ,spacing));
-            Encoder data=new Encoder(8192);lod.encode(data);
-            checkCoarseSources(key,context,minX,minZ,width);
-            current(context,key,ticket);
-            var model=LodModel.create().setTurboTransient(true).setWorldId(key.world()).setX(key.x()).setZ(key.z()).setDetailLevel(key.detail())
-                .setVersion(LodModel.VERSION).setTimestamp((int)(System.currentTimeMillis()/1000))
-                .setData(data.toByteArray()).setBeacons(new byte[4]);
-            if(identity!=null&&!await(persistent.save(ticket,new TurboLodStore.Entry(model,identity,0))))
-                throw new CancellationException("Coarse persistence changed during generation");
-            current(context,key,ticket);
-            dh.getGenerationTracker().ping();
-            return model;
-        }finally{loadGate.release();}
+        return border(root,minX,minZ,width,true).thenCompose(inside->{
+            if(!inside)throw new SplitRequired("Coarse section crosses the world border");
+            queue.recordSources(key,0);persistent.recordSources(ticket,0);
+            return checkCoarseSources(key,context,minX,minZ,width);
+        }).thenCompose(ignored->queue.compute(key,()->identity(context))).thenCompose(identity->{
+            CompletableFuture<TurboLodStore.Entry> stored=identity==null?CompletableFuture.completedFuture(null):io(DATABASE_READ,()->persistent.load(ticket,identity.current(),identity.compatibleV028(),identity.compatibleV028Alternate()));
+            return stored.thenCompose(cached->{
+                if(cached!=null)return checkCoarseSources(key,context,minX,minZ,width).thenApply(ignored->{
+                    current(context,key,ticket);metrics.sqliteHit();return cached.model().setTurboTransient(true);
+                });
+                return admitted(key,context,ticket,()->queue.compute(key,()->{
+                    current(context,key,ticket);
+                    var view=(BukkitWorldInterface)root.newInstance();
+                    var lod=metrics.measure(SAMPLE,()->new HybridLodBuilder(compressionPreset).buildPredicted(view,position(key),context.maxY()-context.minY(),engine(context).sampleCoarse(minX,minZ,spacing)));
+                    return metrics.measure(ENCODE,()->encode(key,lod,false));
+                })).thenCompose(model->checkCoarseSources(key,context,minX,minZ,width).thenCompose(ignored->{
+                    current(context,key,ticket);
+                    var saved=identity==null?CompletableFuture.completedFuture(true):io(DATABASE_WRITE,()->persistent.save(ticket,new TurboLodStore.Entry(model,identity.current(),0)));
+                    return saved.thenApply(ok->{
+                        current(context,key,ticket);
+                        if(!ok)throw new CancellationException("Coarse persistence changed during generation");
+                        metrics.generated();dh.getGenerationTracker().ping();return model;
+                    });
+                }));
+            });
+        });
     }
-
-    private void checkCoarseSources(Key key,Context context,int minX,int minZ,int width){
+    private CompletableFuture<Void> checkCoarseSources(Key key,Context context,int minX,int minZ,int width){
         int leafX=Math.floorDiv(minX,64),leafZ=Math.floorDiv(minZ,64),leaves=width/64;
-        if(await(dh.getLodRepository().lodExistsInAreaAsync(key.world(),leafX,leafZ,leafX+leaves-1,leafZ+leaves-1)))
-            throw new SplitRequired("Coarse section contains stored LOD data");
         int chunkX=Math.floorDiv(minX,16),chunkZ=Math.floorDiv(minZ,16),chunks=width/16;
-        // A sliding window keeps at most 16 status reads outstanding, without waiting for an entire
-        // batch's slowest read before issuing the next one. No chunks are loaded by these checks.
-        var states=await(AsyncBatch.map(chunks*chunks,16,
-                i->chunkState(context.world(),chunkX+i/chunks,chunkZ+i%chunks)));
-        for(var state:states){
-            TurboChunkPolicy.requireSupported(state);
-            if(!TurboChunkPolicy.canPredict(state))
-                throw new SplitRequired("Coarse section contains completed or outdated terrain");
-        }
-        if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+        return io(DATABASE_READ,()->dh.getLodRepository().lodExistsInAreaAsync(key.world(),leafX,leafZ,leafX+leaves-1,leafZ+leaves-1))
+            .thenCompose(exists->{
+                if(exists)throw new SplitRequired("Coarse section contains stored LOD data");
+                return io(SOURCES,()->AsyncBatch.map(chunks*chunks,16,i->chunkState(context.world(),chunkX+i/chunks,chunkZ+i%chunks)));
+            }).thenAccept(states->{
+                for(var state:states){TurboChunkPolicy.requireSupported(state);if(!TurboChunkPolicy.canPredict(state))throw new SplitRequired("Coarse section contains completed or outdated terrain");}
+                if(closed||worlds.get(key.world())!=context)throw new CancellationException("World changed");
+            });
     }
 
     private static CompletableFuture<ChunkGenerationState> chunkState(World world,int x,int z){
@@ -371,12 +385,6 @@ public final class TurboSectionService implements AutoCloseable {
                 return new Snapshot(x,z,chunk.getChunkSnapshot(true,true,false));
             });
         });
-    }
-    private static <T>T await(CompletableFuture<T> future){
-        try{return future.get(20,TimeUnit.SECONDS);}
-        catch(InterruptedException e){future.cancel(false);Thread.currentThread().interrupt();throw new CancellationException("Interrupted");}
-        catch(TimeoutException e){future.cancel(false);throw new CompletionException(e);}
-        catch(ExecutionException e){throw new CompletionException(e);}
     }
     private static TurboSurfaceEngine engine(Context context) {
         synchronized(context.engine()) {

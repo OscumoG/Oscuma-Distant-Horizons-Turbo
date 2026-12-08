@@ -67,6 +67,11 @@ public class DhsCommand implements CommandExecutor
             case "pregen":
                 return this.pregen(sender, Arrays.copyOfRange(args, 1, args.length));
 
+            case "turbo":
+                var prefetcher=this.plugin.getTurboPrefetcher();
+                if(prefetcher==null){sender.sendMessage(ChatColor.RED+"Turbo no está disponible.");return true;}
+                return new oscuma.dhturbo.TurboWarmupCommand(this.plugin,prefetcher).execute(sender,Arrays.copyOfRange(args,1,args.length));
+
             case "pause":
                 return this.pause(sender);
 
@@ -127,7 +132,7 @@ public class DhsCommand implements CommandExecutor
 
         sender.sendMessage(ChatColor.BLUE + "There " + (playerCount == 1 ? "is" : "are") + " " + ChatColor.GREEN + playerCount + ChatColor.BLUE + " " + (playerCount == 1 ? "player" : "players") + " online using Distant Horizons" + (playerCount == 0 ? "." : ": " + playerList.substring(0, playerList.length() - 2)));
 
-        sender.sendMessage(ChatColor.BLUE + "Current generation speed: " + ChatColor.GREEN + String.format("%.2f", this.plugin.getDhSupport().getGenerationTracker().getPingsPerSecond() * 16) + " CPS");
+        sender.sendMessage(ChatColor.BLUE + "Current generation speed: " + ChatColor.GREEN + String.format(java.util.Locale.ROOT,"%.2f", this.plugin.getDhSupport().getGenerationTracker().getPingsPerSecond()) + " LOD sections/s (server)");
 
         var load = this.plugin.getDhSupport().getTurboLoadStatus();
         if (load != null) {
@@ -150,6 +155,21 @@ public class DhsCommand implements CommandExecutor
                 +ChatColor.DARK_PURPLE+" lecturas reutilizadas; "+ChatColor.YELLOW+stored.writes()
                 +ChatColor.DARK_PURPLE+" guardados; "+ChatColor.YELLOW+stored.failures()
                 +ChatColor.DARK_PURPLE+" errores (desde el arranque).");
+
+        var service=this.plugin.getDhSupport().getTurboService();
+        if(service!=null){
+            var queue=service.queueStats();var metrics=service.metrics();var phases=metrics.phases();
+            sender.sendMessage(ChatColor.DARK_PURPLE+"Turbo: "+ChatColor.YELLOW+queue.pending()+ChatColor.DARK_PURPLE+" secciones en curso ("
+                +queue.background()+" anticipadas); "+queue.computing()+" trabajadores ocupados; "+queue.cacheHits()+" aciertos RAM.");
+            sender.sendMessage(ChatColor.DARK_PURPLE+"Solicitudes por detalle 6 / 7 / 8: "+ChatColor.YELLOW+metrics.detail6()+" / "+metrics.detail7()+" / "+metrics.detail8()
+                +ChatColor.DARK_PURPLE+"; generadas: "+metrics.generated()+". Son secciones, no chunks/s del cliente.");
+            sender.sendMessage(ChatColor.DARK_PURPLE+String.format(java.util.Locale.ROOT,
+                "Tiempo medio por etapa: fuentes %.1f ms; muestreo %.1f ms; codificación %.1f ms; admisión %.1f ms.",
+                phases.get("SOURCES").meanMs(),phases.get("SAMPLE").meanMs(),phases.get("ENCODE").meanMs(),phases.get("ADMISSION").meanMs()));
+            var sql=this.plugin.getDhSupport().getTurboLodStore().batchStats();
+            sender.sendMessage(ChatColor.DARK_PURPLE+"SQLite agrupado: "+ChatColor.YELLOW+sql.readRequests()+" lecturas / "+sql.readQueries()+" consultas; "
+                +sql.committedRows()+" filas / "+sql.writeCommits()+" commits.");
+        }
 
         return true;
     }

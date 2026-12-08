@@ -54,6 +54,7 @@ public class DhSupportBukkitPlugin extends JavaPlugin
     protected BukkitScheduler scheduler;
 
     private oscuma.dhturbo.TurboPressureMonitor turboPressure;
+    private oscuma.dhturbo.TurboPrefetcher turboPrefetcher;
 
     @Override
     public void onEnable()
@@ -90,6 +91,7 @@ public class DhSupportBukkitPlugin extends JavaPlugin
         this.dhSupport.onEnable();
         if(this.dhSupport.getConfig().getBool("turbo_load_guard",true))
             this.turboPressure=new oscuma.dhturbo.TurboPressureMonitor(this,this.dhSupport);
+        this.turboPrefetcher=new oscuma.dhturbo.TurboPrefetcher(this,this.dhSupport);
 
         int lodRefreshInterval = this.getDhSupport().getConfig().getInt(DhsConfig.LOD_REFRESH_INTERVAL) * 20;
 
@@ -110,6 +112,7 @@ public class DhSupportBukkitPlugin extends JavaPlugin
     @Override
     public void onDisable()
     {
+        if(this.turboPrefetcher!=null){this.turboPrefetcher.close();this.turboPrefetcher=null;}
         if(this.turboPressure!=null){this.turboPressure.close();this.turboPressure=null;}
         if (this.metrics != null) {
             this.metrics.shutdown();
@@ -151,11 +154,15 @@ public class DhSupportBukkitPlugin extends JavaPlugin
     /** Global scheduler only. Invalidates old tasks, captured settings, and terrain caches. */
     public void refreshTurboRuntime() {
         if(this.dhSupport==null)return;
+        if(this.turboPrefetcher!=null){this.turboPrefetcher.close();this.turboPrefetcher=null;}
         this.dhSupport.reloadTurbo();
         if(this.turboPressure!=null){this.turboPressure.close();this.turboPressure=null;}
         if(this.dhSupport.getConfig().getBool("turbo_load_guard",true))
             this.turboPressure=new oscuma.dhturbo.TurboPressureMonitor(this,this.dhSupport);
+        this.turboPrefetcher=new oscuma.dhturbo.TurboPrefetcher(this,this.dhSupport);
     }
+
+    public @Nullable oscuma.dhturbo.TurboPrefetcher getTurboPrefetcher(){return this.turboPrefetcher;}
 
     public @Nullable World getWorld(String name)
     {

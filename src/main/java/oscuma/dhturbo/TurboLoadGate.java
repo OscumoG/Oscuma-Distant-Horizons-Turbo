@@ -1,6 +1,9 @@
 package oscuma.dhturbo;
 
-import java.util.concurrent.CancellationException;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Admission control for new work only. Time is monotonic; callers never block a region tick.
  * CPU pressure and measured tick duration reduce concurrency; overload pauses new work.
@@ -18,6 +21,40 @@ public final class TurboLoadGate implements AutoCloseable {
     private long lastSample;
     private double cpu=-1,delay,mspt=-1;
     private int sampledPlayers;
+    private record Waiter(BooleanSupplier background,CompletableFuture<Permit> future){}
+    private final List<Waiter> waiters=new ArrayList<>();
+    public final class Permit implements AutoCloseable {
+        private final AtomicBoolean released=new AtomicBoolean();
+        @Override public void close(){if(released.compareAndSet(false,true))release();}
+    }
+    /** Async admission never occupies a CPU worker while the server is under pressure. */
+    public CompletableFuture<Permit> acquireAsync(BooleanSupplier background){
+        var future=new CompletableFuture<Permit>();
+        var waiter=new Waiter(background,future);
+        synchronized(this){
+            if(closed)return CompletableFuture.failedFuture(new CancellationException("Turbo admission closed"));
+            waiters.add(waiter);
+        }
+        future.whenComplete((permit,error)->{if(future.isCancelled())synchronized(this){waiters.remove(waiter);}});
+        drain();return future;
+    }
+    public synchronized int waiting(){return waiters.size();}
+    private void drain(){
+        var granted=new ArrayList<Map.Entry<CompletableFuture<Permit>,Permit>>();
+        synchronized(this){
+            waiters.removeIf(w->w.future().isDone());
+            if(closed||waiters.isEmpty())return;
+            if(enabled&&System.nanoTime()-lastSample>STALE_NANOS){limit=0;healthy=0;pressureSamples=0;reducing=false;return;}
+            while(active<limit&&!waiters.isEmpty()){
+                int index=0;
+                for(int i=0;i<waiters.size();i++)if(!waiters.get(i).background().getAsBoolean()){index=i;break;}
+                var waiter=waiters.remove(index);active++;
+                granted.add(Map.entry(waiter.future(),new Permit()));
+            }
+        }
+        // Completing a future can execute its continuation: never do so while holding the gate.
+        for(var grant:granted)if(!grant.getKey().complete(grant.getValue()))grant.getValue().close();
+    }
     public TurboLoadGate(int workers,boolean enabled,int cpuLimit,long now){
         this(workers,enabled,cpuLimit,40,50,now);
     }
@@ -34,10 +71,14 @@ public final class TurboLoadGate implements AutoCloseable {
         this.limit=enabled?initial:workers;this.lastSample=now;
     }
     /** Called from the monitor, never from inside a held region or queue lock. */
-    public synchronized void observe(long now,double cpuPercent,double delayMs){
+    public void observe(long now,double cpuPercent,double delayMs){
         observe(now,cpuPercent,delayMs,-1,0);
     }
-    public synchronized void observe(long now,double cpuPercent,double delayMs,double measuredMspt,int playerSamples){
+    public void observe(long now,double cpuPercent,double delayMs,double measuredMspt,int playerSamples){
+        synchronized(this){observeLocked(now,cpuPercent,delayMs,measuredMspt,playerSamples);}
+        drain();
+    }
+    private void observeLocked(long now,double cpuPercent,double delayMs,double measuredMspt,int playerSamples){
         if(closed||now<lastSample)return;
         lastSample=now;
         cpu=Double.isFinite(cpuPercent)&&cpuPercent>=0&&cpuPercent<=100?cpuPercent:-1;
@@ -93,17 +134,22 @@ public final class TurboLoadGate implements AutoCloseable {
         }
     }
 
-    public synchronized void release(){
-        if(active<=0)throw new IllegalStateException("Unbalanced Turbo admission");
-        active--;
-        notifyAll();
+    public void release(){
+        synchronized(this){
+            if(active<=0)throw new IllegalStateException("Unbalanced Turbo admission");
+            active--;notifyAll();
+        }
+        drain();
     }
     public synchronized Status status(){return new Status(limit,active,cpu,delay,mspt,sampledPlayers,enabled);}
 
     /** Cancel waiting requests; already admitted work retains its balanced release. */
-    @Override public synchronized void close(){
-        if(closed)return;
-        closed=true;limit=0;
-        notifyAll();
+    @Override public void close(){
+        List<Waiter> cancelled;
+        synchronized(this){
+            if(closed)return;
+            closed=true;limit=0;cancelled=new ArrayList<>(waiters);waiters.clear();notifyAll();
+        }
+        cancelled.forEach(w->w.future().completeExceptionally(new CancellationException("Turbo admission closed")));
     }
 }

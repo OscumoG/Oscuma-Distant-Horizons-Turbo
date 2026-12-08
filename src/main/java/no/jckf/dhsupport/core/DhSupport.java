@@ -121,7 +121,7 @@ public class DhSupport implements Configurable
     {
         this.lodRepository.setLogger(this.getLogger());
         int turboWorkers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
-        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",32),turboWorkers,128));
+        this.turbo=new TurboSectionService(this,turboWorkers,Math.clamp(this.getConfig().getInt("turbo_pending",128),turboWorkers,128));
 
         try {
             this.database.open(
@@ -176,7 +176,7 @@ public class DhSupport implements Configurable
         if (this.turbo == null) return;
         int workers=Math.clamp(this.getConfig().getInt("turbo_workers",16),1,32);
         TurboSectionService replacement=new TurboSectionService(this,workers,
-                Math.clamp(this.getConfig().getInt("turbo_pending",32),workers,128));
+                Math.clamp(this.getConfig().getInt("turbo_pending",128),workers,128));
         for(WorldInterface view:this.worldInterfaces.values()) {
             if(view instanceof BukkitWorldInterface bukkit && view.getConfig().getBool(TurboSectionService.ENABLED,false)) {
                 try {replacement.register(bukkit);}
@@ -235,6 +235,7 @@ public class DhSupport implements Configurable
         TurboSectionService service=this.turbo;
         if(service!=null)service.observePressure(now,cpu,delay);
     }
+    public TurboSectionService getTurboService(){return this.turbo;}
     public oscuma.dhturbo.TurboLoadGate.Status getTurboLoadStatus(){return this.turbo==null?null:this.turbo.loadStatus();}
     public oscuma.dhturbo.SectionWorkQueue.RejectionStats getTurboRejectionStats(){return this.turbo==null?null:this.turbo.rejectionStats();}
     public oscuma.dhturbo.TurboDiskCache.Stats getTurboDiskCacheStats(){return this.turbo==null?null:this.turbo.diskStats();}
@@ -480,7 +481,7 @@ public class DhSupport implements Configurable
         }
         return this.getLodRepository()
             .loadLodAsync(worldId, position.getX(), position.getZ())
-            .thenComposeAsync((modelFromDb) -> {
+            .thenCompose((modelFromDb) -> {
                 // If an LOD was found in the database, return it.
                 if (modelFromDb != null) {
                     return CompletableFuture.completedFuture(modelFromDb);

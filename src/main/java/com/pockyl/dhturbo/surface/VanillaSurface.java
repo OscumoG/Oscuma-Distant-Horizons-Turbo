@@ -1,6 +1,5 @@
 package com.pockyl.dhturbo.surface;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.LevelHeightAccessor;
@@ -44,8 +43,6 @@ public final class VanillaSurface {
     private static final int BADLANDS_DEPTH = 96;
     /** A pass takes a while to set up, so each thread reuses its own; renewed now and then, as its biomes pile up. */
     private static final int PASS_REUSE = 32;
-    /** Biome quarts kept per pass (they never change, but the cache must not grow without end). */
-    private static final int MAX_CACHED_QUARTS = 1 << 16;
 
     private final SurfaceSampler sampler;
     private final MaterialRule rules;
@@ -109,9 +106,7 @@ public final class VanillaSurface {
         }
         pass.heights = heights;
         pass.exactBiomes = exactBiomes;
-        if (pass.quarts.size() > MAX_CACHED_QUARTS) {
-            pass.quarts.clear();
-        }
+        pass.biomeManager.beginPass();
         return pass;
     }
 
@@ -152,15 +147,13 @@ public final class VanillaSurface {
 
     /** The material rules set up for one thread; see {@link #pass}. Use it on that thread only, one tile at a time. */
     public final class Pass {
-        private final Long2ObjectOpenHashMap<Holder<Biome>> quarts = new Long2ObjectOpenHashMap<>();
         private int uses;
         private Heights heights;
         private boolean exactBiomes;
         private final Column column = new Column();
         private final MaterialRuleContext rulesContext;
         private final RuleEvaluator rule;
-        private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
-        private final BiomeManager biomeManager;
+        private final CachedBiomeLookup biomeManager;
         private int columnX;
         private int columnZ;
         private Holder<Biome> columnBiome;
@@ -184,8 +177,7 @@ public final class VanillaSurface {
 
         private Pass(int originX, int originZ) {
             // Biomes per quart, cached: the rules ask for the biome of nearly every block they look at.
-            this.biomeManager = new BiomeManager((qx, qy, qz) -> quarts.computeIfAbsent(BlockPos.asLong(qx, qy, qz),
-                    key -> sampler.noiseBiome(qx, qy, qz)), zoomSeed);
+            this.biomeManager = new CachedBiomeLookup(sampler::noiseBiome, zoomSeed);
             // The volume only says what the context may fill ahead of time; a column is answered one value at a time.
             this.rulesContext = PaperMaterialAccess.create(system, sampler.randomState(),
                     new DensityVolume(1, 1, 1, originX, sampler.minY(), originZ), sampler.samplers(),
@@ -206,7 +198,7 @@ public final class VanillaSurface {
 
         /** The column's biome as the level reports it (vanilla's fuzzy zoom of the noise biomes). */
         public Holder<Biome> biome(int x, int y, int z) {
-            return biomeManager.getBiome(cursor.set(x, y, z));
+            return biomeManager.getBiome(x, y, z);
         }
 
         /**

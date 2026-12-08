@@ -260,10 +260,13 @@ scheduler_threads: 4
 turbo_enabled: false
 # Direct detail 7/8 only for prediction-only sections; otherwise DH splits into children.
 turbo_coarse_lods: true
-# Maximum worker pool (1-32); adaptive admission starts conservatively.
+# Maximum worker pool (1-32); adaptive admission grows with measured headroom.
 turbo_workers: 16
-turbo_initial_workers: 4
-turbo_pending: 32
+turbo_initial_workers: 8
+# Entire async pipelines, including queued I/O. This is not a chunks/s limit.
+turbo_pending: 128
+# Lossless XZ preset, 0-3. One trades a modest payload increase for less compression CPU.
+turbo_compression_preset: 1
 # Concurrent snapshot reads per admitted section (1-16). Four overlaps waits without an unbounded burst.
 # Existing chunks only; snapshots are still captured on their owning region.
 turbo_snapshot_concurrency: 4
@@ -283,5 +286,16 @@ turbo_mspt_pause: 50
 turbo_vegetation: approximate
 # Experimental detached replay of supported vanilla structures. Disabled until explicitly enabled.
 turbo_structures: false
+
+# Prewarm a bounded corridor ahead of moving DH players, only when foreground requests leave capacity.
+# Position deltas support vehicle plugins that use teleports. Large teleports are ignored.
+turbo_prefetch_enabled: true
+turbo_prefetch_lookahead_seconds: 12
+turbo_prefetch_max_chunks: 64
+turbo_prefetch_interval_ticks: 20
+# Optional manual warmup: /dhs turbo pregen <world> <blockX> <blockZ> <radiusChunks> [progressive|6|7|8]
+# Progressive visits detail 8, then 7, then 6 and saves results in the existing data.sqlite.
+# /dhs turbo status reports progress. /dhs turbo stop stops new automatic/manual work.
+# /dhs turbo resume enables movement prefetch again; repeat pregen to restart a stopped area.
 
 config_version: 13
